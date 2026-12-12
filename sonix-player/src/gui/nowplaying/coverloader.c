@@ -205,7 +205,7 @@ static int next_prefetch_pair_locked(void) {
 	return -1;
 }
 
-static size_t read_mem_free_kb(void) {
+static size_t read_mem_available_kb(void) {
 #ifdef HOST_BUILD
 	return SIZE_MAX;
 #else
@@ -214,14 +214,26 @@ static size_t read_mem_free_kb(void) {
 		return SIZE_MAX;
 	}
 	char line[256];
-	size_t kb = 0;
+	size_t avail = 0, free_kb = 0, buffers_kb = 0, cached_kb = 0;
 	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "MemFree: %zu kB", &kb) == 1) {
+		size_t v = 0;
+		if (sscanf(line, "MemAvailable: %zu kB", &v) == 1) {
+			avail = v;
 			break;
+		} else if (sscanf(line, "MemFree: %zu kB", &v) == 1) {
+			free_kb = v;
+		} else if (sscanf(line, "Buffers: %zu kB", &v) == 1) {
+			buffers_kb = v;
+		} else if (sscanf(line, "Cached: %zu kB", &v) == 1) {
+			cached_kb = v;
 		}
 	}
 	fclose(f);
-	return kb > 0 ? kb : SIZE_MAX;
+	if (avail > 0) {
+		return avail;
+	}
+	size_t reclaimable = free_kb + buffers_kb + cached_kb;
+	return reclaimable > 0 ? reclaimable : SIZE_MAX;
 #endif
 }
 
@@ -391,7 +403,7 @@ static void *worker(void *arg) {
 			}
 			pthread_mutex_unlock(&lock);
 
-			if (read_mem_free_kb() < 8192) {
+			if (read_mem_available_kb() < 6144) {
 				continue;
 			}
 
