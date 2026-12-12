@@ -24,7 +24,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential git wget curl xz-utils bzip2 gzip patch \
-            texinfo automake libtool libtool-bin gettext autopoint autoconf bison flex gawk \
+            texinfo automake libtool libtool-bin gettext autopoint gtk-doc-tools autoconf bison flex gawk \
             libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev libglib2.0-dev pkg-config python3 \
             p7zip-full squashfs-tools genisoimage rsync \
             libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
@@ -39,11 +39,17 @@ jobs:
             sonix-player/rockbox-toolchain
             sonix-player/freetype-target
             sonix-player/audio-target
-          key: mips-toolchain-v1-${{ hashFiles('sonix-player/Makefile', 'sonix-player/rockboxdev/**') }}
+          key: mips-toolchain-v2-${{ hashFiles('sonix-player/Makefile', 'sonix-player/rockboxdev/**') }}
 
       - name: Build target binary, launcher, and verify glibc ABI
         run: |
           chmod +x sonix-player/rockboxdev/rockboxdev.sh
+          export GNU_MIRROR="https://ftpmirror.gnu.org/gnu"
+          export LINUX_MIRROR="https://cdn.kernel.org/pub/linux"
+          if [ ! -x sonix-player/rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-gcc ]; then
+            (cd sonix-player && ./rockboxdev/rockboxdev.sh)
+          fi
+          test -x sonix-player/rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-gcc
           make -C sonix-player target -j$(nproc)
 
       - name: Dump toolchain build logs on failure

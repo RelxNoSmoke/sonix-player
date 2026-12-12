@@ -123,7 +123,7 @@ getfile_ex() {
         fi
     done
     echo "ROCKBOXDEV: couldn't download the file!"
-    exit
+    exit 1
 }
 
 getfile() {
