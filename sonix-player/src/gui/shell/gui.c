@@ -65,6 +65,7 @@
 #include "src/gui/audio/metronomepage.h"
 #include "src/gui/tools/calculator.h"
 #include "src/gui/tools/dictpage.h"
+#include "src/gui/tools/gallerypage.h"
 #include "src/system/bluetooth/btreceiver.h"
 #include "src/system/audio/usbdac.h"
 #include "src/system/net/wifitransfer.h"
@@ -640,6 +641,7 @@ void gui_init(gui_config_t *cfg) {
 	metronomepage_screen = lv_obj_create(NULL);
 	dictpage_screen = lv_obj_create(NULL);
 	calculator_screen = lv_obj_create(NULL);
+	gallerypage_screen = lv_obj_create(NULL);
 
 	// Persistent topbar that stays above every screen.
 	topbar_init(cfg);
@@ -696,6 +698,7 @@ void gui_init(gui_config_t *cfg) {
 	ebookpage_init(cfg);
 	dictpage_init(cfg);
 	calculator_init(cfg);
+	gallerypage_init(cfg);
 	morepage_init(cfg);
 	textview_init(cfg);	 // before filespage: a text file tapped there opens here
 	imageview_init(cfg); // likewise, for a picture
@@ -769,7 +772,7 @@ void gui_init(gui_config_t *cfg) {
 		btsettings_screen, btaudio_screen,	 airpodspage_screen, airplay_screen,   streaming_screen,
 		radiopage_screen,  radiolist_screen, radiosearch_screen,
 		dlna_screen,	   sonixlink_screen,	 morepage_screen,	  gearboypage_screen, metronomepage_screen,
-		dictpage_screen,   calculator_screen,
+		dictpage_screen,   calculator_screen,	 gallerypage_screen,
 	};
 	for (size_t i = 0; i < sizeof(back_swipe_screens) / sizeof(back_swipe_screens[0]); i++) {
 		switcher_attach_back_gesture(back_swipe_screens[i]);

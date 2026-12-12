@@ -13,6 +13,7 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/tools/calculator.h"
 #include "src/gui/tools/dictpage.h"
+#include "src/gui/tools/gallerypage.h"
 #include "src/gui/tools/tool_icons.h"
 
 lv_obj_t *morepage_screen;
@@ -27,6 +28,7 @@ void morepage_init(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
 		{"dictionary", &icon_menu_dictionary, &dictpage_screen, NULL},
 		{"calculator", &icon_menu_calculator, &calculator_screen, NULL},
+		{"gallery", &icon_menu_gallery, &gallerypage_screen, NULL},
 		{"dac", &icon_menu_dac, &dacpage_screen, NULL},
 #if GB_CORE
 		// The Game Boy emulator. Present only when the binary was built with
