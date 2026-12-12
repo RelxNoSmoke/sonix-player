@@ -3229,8 +3229,9 @@ static void cover_request_size(int *w, int *h) {
 	*h = layout_studio_now ? *w : cover_box_h;
 }
 
-// The next track's cover (and previous track's cover), pre-decoded in RAM while
-// this one plays, so that skipping to either finds it ready as a pointer swap.
+// Up to +/-2 adjacent tracks' covers and blurred backdrops, pre-decoded in RAM
+// while this one plays in priority order (+1, +2, -1, -2), so skipping rapidly
+// either direction finds them ready as a zero-latency pointer swap.
 // Only with the screen on: with it off nobody sees the cover arrive, and the
 // decode would be battery spent on a guess.
 static void prefetch_next_cover(void) {
@@ -3241,26 +3242,61 @@ static void prefetch_next_cover(void) {
 	cover_request_size(&w, &h);
 	int bh = layout_studio_now ? backdrop_studio_h : backdrop_h;
 
-	char next[512] = "";
-	if (!playlist_peek_auto(next, sizeof(next)) || strcmp(next, cover_shown_path) == 0) {
-		int count = playlist_count();
-		int cur = playlist_current_index();
-		if (count > 1 && cur >= 0) {
-			playlist_path_at((cur + 1) % count, next, sizeof(next));
-		}
-	}
-	if (next[0] && strcmp(next, cover_shown_path) != 0) {
-		coverloader_prefetch_player_pair(next, w, h, backdrop_w, bh);
-	}
+	coverloader_clear_prefetch_queue();
+
+	char cands[4][512];
+	int ncands = 0;
 
 	int count = playlist_count();
 	int cur = playlist_current_index();
-	if (count > 1 && cur >= 0) {
-		char prev[512] = "";
-		if (playlist_path_at((cur - 1 + count) % count, prev, sizeof(prev)) && prev[0] &&
-			strcmp(prev, cover_shown_path) != 0 && strcmp(prev, next) != 0) {
-			coverloader_prefetch_player_pair(prev, w, h, backdrop_w, bh);
+
+	char next1[512] = "";
+	if (!playlist_peek_auto(next1, sizeof(next1)) || strcmp(next1, cover_shown_path) == 0) {
+		next1[0] = '\0';
+		if (count > 1 && cur >= 0) {
+			playlist_path_at((cur + 1) % count, next1, sizeof(next1));
 		}
+	}
+
+	char raw[4][512];
+	int nraw = 0;
+	if (next1[0]) {
+		snprintf(raw[nraw++], sizeof(raw[0]), "%s", next1);
+	}
+	if (count > 2 && cur >= 0) {
+		if (playlist_path_at((cur + 2) % count, raw[nraw], sizeof(raw[0])) && raw[nraw][0]) {
+			nraw++;
+		}
+	}
+	if (count > 1 && cur >= 0) {
+		if (playlist_path_at((cur - 1 + count) % count, raw[nraw], sizeof(raw[0])) && raw[nraw][0]) {
+			nraw++;
+		}
+	}
+	if (count > 2 && cur >= 0) {
+		if (playlist_path_at((cur - 2 + count) % count, raw[nraw], sizeof(raw[0])) && raw[nraw][0]) {
+			nraw++;
+		}
+	}
+
+	for (int i = 0; i < nraw && ncands < 4; i++) {
+		if (!raw[i][0] || strcmp(raw[i], cover_shown_path) == 0) {
+			continue;
+		}
+		bool dup = false;
+		for (int j = 0; j < ncands; j++) {
+			if (strcmp(cands[j], raw[i]) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup) {
+			snprintf(cands[ncands++], sizeof(cands[0]), "%s", raw[i]);
+		}
+	}
+
+	for (int i = 0; i < ncands; i++) {
+		coverloader_prefetch_player_pair(cands[i], w, h, backdrop_w, bh);
 	}
 }
 

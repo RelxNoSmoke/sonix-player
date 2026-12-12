@@ -130,6 +130,10 @@ void coverloader_cancel_player(void);
 // Frees all in-RAM cached player cover pairs.
 void coverloader_clear_ram_cache(void);
 
+// Discards any pending background prefetch-pair requests without touching
+// already-decoded entries in the RAM cache.
+void coverloader_clear_prefetch_queue(void);
+
 // ---------------------------------------------------------------------------
 // The screensaver's photograph -- the full-screen picture and the blurred block
 // over its lower part.

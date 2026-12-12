@@ -78,8 +78,8 @@ static struct {
 	bool pending;
 } prefetch_job;
 
-#define RAM_CACHE_SLOTS 2
-#define PREFETCH_PAIR_SLOTS 2
+#define RAM_CACHE_SLOTS 4
+#define PREFETCH_PAIR_SLOTS 4
 
 typedef struct {
 	bool valid;
@@ -203,6 +203,26 @@ static int next_prefetch_pair_locked(void) {
 		}
 	}
 	return -1;
+}
+
+static size_t read_mem_free_kb(void) {
+#ifdef HOST_BUILD
+	return SIZE_MAX;
+#else
+	FILE *f = fopen("/proc/meminfo", "r");
+	if (!f) {
+		return SIZE_MAX;
+	}
+	char line[256];
+	size_t kb = 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "MemFree: %zu kB", &kb) == 1) {
+			break;
+		}
+	}
+	fclose(f);
+	return kb > 0 ? kb : SIZE_MAX;
+#endif
 }
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
@@ -370,6 +390,10 @@ static void *worker(void *arg) {
 				continue;
 			}
 			pthread_mutex_unlock(&lock);
+
+			if (read_mem_free_kb() < 8192) {
+				continue;
+			}
 
 			cover_image_t cov, bd;
 			bool found = cover_load_player_images(path, cw, ch, &cov, bw, bh, &bd);
@@ -728,7 +752,9 @@ void coverloader_prefetch_player_pair(const char *path, int cover_w, int cover_h
 	pthread_mutex_lock(&lock);
 	bool light = cover_get_backdrop_light();
 	bool upright = cover_get_backdrop_upright();
-	if (ram_cache_find_locked(path, cover_w, cover_h, backdrop_w, backdrop_h, light, upright) >= 0) {
+	int hit = ram_cache_find_locked(path, cover_w, cover_h, backdrop_w, backdrop_h, light, upright);
+	if (hit >= 0) {
+		ram_cache[hit].stamp = ++ram_cache_clock;
 		pthread_mutex_unlock(&lock);
 		return;
 	}
@@ -821,6 +847,14 @@ void coverloader_cancel_player(void) {
 void coverloader_clear_ram_cache(void) {
 	pthread_mutex_lock(&lock);
 	ram_cache_clear_locked();
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_clear_prefetch_queue(void) {
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < PREFETCH_PAIR_SLOTS; i++) {
+		prefetch_pair_jobs[i].pending = false;
+	}
 	pthread_mutex_unlock(&lock);
 }
 
