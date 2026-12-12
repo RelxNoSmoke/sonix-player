@@ -11,11 +11,22 @@
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/settingsrow.h"
+#include "src/gui/tools/calculator.h"
+#include "src/gui/tools/dictpage.h"
+#include "src/gui/tools/tool_icons.h"
 
 lv_obj_t *morepage_screen;
+static lv_obj_t *more_grid;
+
+static void screen_loaded_cb(lv_event_t *e) {
+	(void)e;
+	gridpage_hint_scroll(more_grid);
+}
 
 void morepage_init(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
+		{"dictionary", &icon_menu_dictionary, &dictpage_screen, NULL},
+		{"calculator", &icon_menu_calculator, &calculator_screen, NULL},
 		{"dac", &icon_menu_dac, &dacpage_screen, NULL},
 #if GB_CORE
 		// The Game Boy emulator. Present only when the binary was built with
@@ -36,10 +47,11 @@ void morepage_init(gui_config_t *cfg) {
 	};
 
 	// Two columns by three rows, like the Music and Wireless pages, so a tile
-	// here is exactly the size of a tile there. The grid is laid out as full
-	// even with fewer entries, so the only tile sits where it would with six --
-	// top left -- instead of floating in the middle of a page of its own.
-	gridpage_build(morepage_screen, cfg, entries, (int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
+	// here is exactly the size of a tile there. Past the third row, the page
+	// scrolls down to the remaining tiles.
+	more_grid = gridpage_build(morepage_screen, cfg, entries, (int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
+	gridpage_set_scrolling(more_grid);
+	lv_obj_add_event_cb(morepage_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 
 	settingsrow_title(morepage_screen, cfg, "more");
 }
