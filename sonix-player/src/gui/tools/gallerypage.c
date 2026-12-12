@@ -718,7 +718,9 @@ static void rebuild_grid(void) {
 	if (active_folder < 0) {
 		lv_label_set_text_fmt(folder_lbl, "%s (%d)", tr("gallery_all"), item_count);
 	} else {
-		lv_label_set_text_fmt(folder_lbl, "%s (%d)", folders[active_folder].rel_name, filtered_count);
+		const char *fname = strcmp(folders[active_folder].rel_name, "/") == 0 ? tr("gallery_root")
+																				 : folders[active_folder].rel_name;
+		lv_label_set_text_fmt(folder_lbl, "%s (%d)", fname, filtered_count);
 	}
 	lv_obj_set_hidden(folder_btn, folder_count <= 1);
 

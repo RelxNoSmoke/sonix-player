@@ -28,7 +28,7 @@ static double safe_cbrt(double x) {
 
 void calc_format_num(double v, char *buf, size_t sz) {
 	if (isnan(v) || !isfinite(v)) {
-		snprintf(buf, sz, "NaN");
+		snprintf(buf, sz, "无效");
 		return;
 	}
 	if (fabs(v) < 1e-12) {

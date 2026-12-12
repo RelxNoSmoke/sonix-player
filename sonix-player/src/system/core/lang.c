@@ -401,11 +401,93 @@ void lang_init(const char *dir) {
 	}
 }
 
+static const char *zh_tools_fallback(const char *key) {
+	static const struct {
+		const char *k;
+		const char *v;
+	} ZH_TOOLS[] = {
+		{"dictionary", "词典"},
+		{"calculator", "计算器"},
+		{"gallery", "图库"},
+		{"dict_placeholder", "输入英文单词..."},
+		{"dict_no_db", "未找到离线词库\n请将 dict.db 放入内存卡根目录"},
+		{"dict_no_results", "未找到匹配单词"},
+		{"dict_recent", "最近查询"},
+		{"dict_forms", "词形变化"},
+		{"dict_en_def", "英文释义"},
+		{"dict_tab_search", "查词"},
+		{"dict_tab_saved", "生词本"},
+		{"dict_tab_history", "历史"},
+		{"dict_saved_empty", "生词本为空\n在单词详情页点击 ☆ 即可收藏"},
+		{"dict_history_empty", "暂无查词历史"},
+		{"dict_prev", "‹ 上一词"},
+		{"dict_next", "下一词 ›"},
+		{"calc_error", "表达式错误"},
+		{"calc_div_zero", "不能除以 0"},
+		{"calc_domain_err", "超出定义域"},
+		{"calc_deg", "角度"},
+		{"calc_rad", "弧度"},
+		{"calc_mode_frac", "分数"},
+		{"calc_mode_dec", "小数"},
+		{"calc_second", "二档"},
+		{"calc_clear", "清空"},
+		{"calc_ans", "上值"},
+		{"calc_reset", "复位"},
+		{"calc_tab_sci", "科学"},
+		{"calc_tab_eq", "方程"},
+		{"calc_tab_sys", "方程组"},
+		{"calc_tab_simp", "化简"},
+		{"calc_tab_unit", "换算"},
+		{"calc_tab_graph", "绘图"},
+		{"calc_history", "历史"},
+		{"calc_hist_empty", "暂无计算记录"},
+		{"calc_eq_lin", "一次"},
+		{"calc_eq_quad", "二次"},
+		{"calc_eq_cubic", "三次"},
+		{"calc_eq_gen", "任意方程"},
+		{"calc_sys_2x2", "二元 (2×2)"},
+		{"calc_sys_3x3", "三元 (3×3)"},
+		{"calc_next_field", "下一项"},
+		{"calc_solve", "求解"},
+		{"calc_edit", "编辑"},
+		{"calc_done", "完成"},
+		{"calc_plot", "绘图"},
+		{"calc_trace", "追踪"},
+		{"calc_roots", "零点"},
+		{"calc_no_roots", "当前视野内无零点"},
+		{"calc_no_inter", "当前视野内无交点"},
+		{"calc_graph_hint", "拖动平移"},
+		{"unit_len", "长度"},
+		{"unit_area", "面积"},
+		{"unit_vol", "体积"},
+		{"unit_mass", "质量"},
+		{"unit_temp", "温度"},
+		{"unit_speed", "速度"},
+		{"unit_time", "时间"},
+		{"unit_energy", "能量"},
+		{"unit_press", "压强"},
+		{"unit_angle", "角度"},
+		{"unit_data", "存储"},
+		{"gallery_all", "全部图片"},
+		{"gallery_root", "根目录"},
+		{"gallery_empty", "未找到图片\n请将图片放入 Pictures 文件夹或根目录"},
+	};
+	for (size_t i = 0; i < sizeof(ZH_TOOLS) / sizeof(ZH_TOOLS[0]); i++) {
+		if (strcmp(ZH_TOOLS[i].k, key) == 0) {
+			return ZH_TOOLS[i].v;
+		}
+	}
+	return NULL;
+}
+
 const char *tr(const char *text) {
 	if (!text) {
 		return "";
 	}
 	const char *found = table_find(&live, text);
+	if (!found && strcmp(current, "Chinese") == 0) {
+		found = zh_tools_fallback(text);
+	}
 	return found ? found : text;
 }
 

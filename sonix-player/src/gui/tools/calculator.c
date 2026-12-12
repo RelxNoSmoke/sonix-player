@@ -217,10 +217,11 @@ static void sci_fit_font(const char *txt) {
 
 static void sci_paint_top_pills(void) {
 	const theme_palette_t *t = theme();
-	lv_label_set_text(sci_deg_lbl, sci_deg ? "DEG" : "RAD");
+	lv_label_set_text(sci_deg_lbl, tr(sci_deg ? "calc_deg" : "calc_rad"));
 	lv_obj_set_style_bg_color(sci_deg_btn, t->surface_pressed, 0);
 	lv_obj_set_style_text_color(sci_deg_lbl, t->accent, 0);
 
+	lv_label_set_text(sci_frac_lbl, tr(sci_frac ? "calc_mode_frac" : "calc_mode_dec"));
 	lv_obj_set_style_bg_color(sci_frac_btn, sci_frac ? t->accent : t->surface_pressed, 0);
 	lv_obj_set_style_text_color(sci_frac_lbl, sci_frac ? lv_color_white() : t->text_primary, 0);
 
@@ -515,9 +516,9 @@ static void build_sci_panel(lv_obj_t *parent, int w, int h) {
 	lv_obj_set_flex_align(pill_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_scrollable(pill_row, false);
 
-	sci_deg_btn = make_pill_btn(pill_row, 70, 30, "DEG", &font_ui_14, sci_deg_cb, NULL, &sci_deg_lbl);
-	sci_frac_btn = make_pill_btn(pill_row, 74, 30, "S⇔D", &font_ui_14, sci_frac_cb, NULL, &sci_frac_lbl);
-	sci_2nd_btn = make_pill_btn(pill_row, 68, 30, "2nd", &font_ui_14, sci_2nd_cb, NULL, &sci_2nd_lbl);
+	sci_deg_btn = make_pill_btn(pill_row, 70, 30, tr("calc_deg"), &font_ui_14, sci_deg_cb, NULL, &sci_deg_lbl);
+	sci_frac_btn = make_pill_btn(pill_row, 74, 30, tr("calc_mode_dec"), &font_ui_14, sci_frac_cb, NULL, &sci_frac_lbl);
+	sci_2nd_btn = make_pill_btn(pill_row, 68, 30, tr("calc_second"), &font_ui_14, sci_2nd_cb, NULL, &sci_2nd_lbl);
 	sci_hist_btn = make_pill_btn(pill_row, 78, 30, tr("calc_history"), &font_ui_14, sci_hist_toggle_cb, NULL, &sci_hist_lbl);
 
 	sci_expr_lbl = lv_label_create(disp);
@@ -560,7 +561,7 @@ static void build_sci_panel(lv_obj_t *parent, int w, int h) {
 	}
 
 	lv_obj_t *r1 = make_flex_row(sci_keypad_box, main_h, 10);
-	add_styled_key(r1, "AC", BTN_CLEAR, &font_ui_22_bold, sci_key_cb, "AC");
+	add_styled_key(r1, tr("calc_clear"), BTN_CLEAR, &font_ui_20_bold, sci_key_cb, "AC");
 	add_styled_key(r1, "⌫", BTN_OP, &font_ui_24_bold, sci_key_cb, "DEL");
 	add_styled_key(r1, "%", BTN_OP, &font_ui_24, sci_key_cb, "%");
 	add_styled_key(r1, "÷", BTN_OP, &font_ui_28, sci_key_cb, "÷");
@@ -584,7 +585,7 @@ static void build_sci_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(r4, "+", BTN_OP, &font_ui_28, sci_key_cb, "+");
 
 	lv_obj_t *r5 = make_flex_row(sci_keypad_box, main_h, 10);
-	add_styled_key(r5, "ANS", BTN_SCI, &font_ui_18, sci_key_cb, "ANS");
+	add_styled_key(r5, tr("calc_ans"), BTN_SCI, &font_ui_18, sci_key_cb, "ANS");
 	add_styled_key(r5, "0", BTN_NUM, &font_ui_26, sci_key_cb, "0");
 	add_styled_key(r5, ".", BTN_NUM, &font_ui_26, sci_key_cb, ".");
 	add_styled_key(r5, "=", BTN_ACCENT, &font_ui_28, sci_key_cb, "=");
@@ -936,7 +937,7 @@ static void build_eq_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(nr2, "4", BTN_NUM, &font_ui_24, eq_num_cb, "4");
 	add_styled_key(nr2, "5", BTN_NUM, &font_ui_24, eq_num_cb, "5");
 	add_styled_key(nr2, "6", BTN_NUM, &font_ui_24, eq_num_cb, "6");
-	add_styled_key(nr2, "AC", BTN_CLEAR, &font_ui_20_bold, eq_num_cb, "AC");
+	add_styled_key(nr2, tr("calc_clear"), BTN_CLEAR, &font_ui_20_bold, eq_num_cb, "AC");
 
 	lv_obj_t *nr3 = make_flex_row(eq_num_pad, kh4, 8);
 	add_styled_key(nr3, "1", BTN_NUM, &font_ui_24, eq_num_cb, "1");
@@ -979,7 +980,7 @@ static void build_eq_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(ar3, "8", BTN_NUM, &font_ui_22, eq_alg_cb, "8");
 	add_styled_key(ar3, "9", BTN_NUM, &font_ui_22, eq_alg_cb, "9");
 	add_styled_key(ar3, "+", BTN_OP, &font_ui_22, eq_alg_cb, "+");
-	add_styled_key(ar3, "AC", BTN_CLEAR, &font_ui_18, eq_alg_cb, "AC");
+	add_styled_key(ar3, tr("calc_clear"), BTN_CLEAR, &font_ui_18, eq_alg_cb, "AC");
 
 	lv_obj_t *ar4 = make_flex_row(eq_alg_pad, kh5, 6);
 	add_styled_key(ar4, "4", BTN_NUM, &font_ui_22, eq_alg_cb, "4");
@@ -1215,7 +1216,7 @@ static void build_sys_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(sr2, "4", BTN_NUM, &font_ui_24, sys_key_cb, "4");
 	add_styled_key(sr2, "5", BTN_NUM, &font_ui_24, sys_key_cb, "5");
 	add_styled_key(sr2, "6", BTN_NUM, &font_ui_24, sys_key_cb, "6");
-	add_styled_key(sr2, "AC", BTN_CLEAR, &font_ui_20_bold, sys_key_cb, "AC");
+	add_styled_key(sr2, tr("calc_clear"), BTN_CLEAR, &font_ui_20_bold, sys_key_cb, "AC");
 
 	lv_obj_t *sr3 = make_flex_row(pad, kh, 8);
 	add_styled_key(sr3, "1", BTN_NUM, &font_ui_24, sys_key_cb, "1");
@@ -1358,7 +1359,7 @@ static void build_simp_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(r2, "8", BTN_NUM, &font_ui_22, simp_key_cb, "8");
 	add_styled_key(r2, "9", BTN_NUM, &font_ui_22, simp_key_cb, "9");
 	add_styled_key(r2, "+", BTN_OP, &font_ui_22, simp_key_cb, "+");
-	add_styled_key(r2, "AC", BTN_CLEAR, &font_ui_18, simp_key_cb, "AC");
+	add_styled_key(r2, tr("calc_clear"), BTN_CLEAR, &font_ui_18, simp_key_cb, "AC");
 
 	lv_obj_t *r3 = make_flex_row(pad, kh, 6);
 	add_styled_key(r3, "4", BTN_NUM, &font_ui_22, simp_key_cb, "4");
@@ -1413,8 +1414,8 @@ static void unit_update_display(void) {
 	if (unit_to >= c->unit_count)
 		unit_to = c->unit_count > 1 ? 1 : 0;
 
-	lv_label_set_text_fmt(unit_from_sym, "%s ▾", c->symbols[unit_from]);
-	lv_label_set_text(unit_from_name, c->names[unit_from]);
+	lv_label_set_text_fmt(unit_from_sym, "%s ▾", c->names[unit_from]);
+	lv_label_set_text(unit_from_name, c->symbols[unit_from]);
 	lv_label_set_text(unit_from_val, unit_in[0] ? unit_in : "0");
 
 	double iv = strtod(unit_in[0] ? unit_in : "0", NULL);
@@ -1422,8 +1423,8 @@ static void unit_update_display(void) {
 	char obuf[48];
 	calc_format_num(ov, obuf, sizeof(obuf));
 
-	lv_label_set_text_fmt(unit_to_sym, "%s ▾", c->symbols[unit_to]);
-	lv_label_set_text(unit_to_name, c->names[unit_to]);
+	lv_label_set_text_fmt(unit_to_sym, "%s ▾", c->names[unit_to]);
+	lv_label_set_text(unit_to_name, c->symbols[unit_to]);
 	lv_label_set_text(unit_to_val, obuf);
 	lv_obj_set_style_text_color(unit_to_val, theme()->accent, 0);
 }
@@ -1501,7 +1502,7 @@ static void make_unit_card(lv_obj_t *parent, int y, int w, int is_to, lv_obj_t *
 	lv_obj_set_scrollable(card, false);
 
 	lv_obj_t *ubtn = lv_btn_create(card);
-	lv_obj_set_size(ubtn, 136, 54);
+	lv_obj_set_size(ubtn, 156, 54);
 	lv_obj_add_style(ubtn, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(ubtn, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_border_width(ubtn, 0, 0);
@@ -1513,7 +1514,9 @@ static void make_unit_card(lv_obj_t *parent, int y, int w, int is_to, lv_obj_t *
 
 	*sym_out = lv_label_create(ubtn);
 	lv_obj_add_style(*sym_out, &theme_style_text, 0);
-	lv_obj_set_style_text_font(*sym_out, &font_ui_22_bold, 0);
+	lv_obj_set_style_text_font(*sym_out, &font_ui_20_bold, 0);
+	lv_label_set_long_mode(*sym_out, LV_LABEL_LONG_DOT);
+	lv_obj_set_style_max_width(*sym_out, 154, 0);
 
 	*name_out = lv_label_create(ubtn);
 	lv_obj_add_style(*name_out, &theme_style_text_dim, 0);
@@ -1570,7 +1573,7 @@ static void build_unit_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(ur2, "4", BTN_NUM, &font_ui_26, unit_key_cb, "4");
 	add_styled_key(ur2, "5", BTN_NUM, &font_ui_26, unit_key_cb, "5");
 	add_styled_key(ur2, "6", BTN_NUM, &font_ui_26, unit_key_cb, "6");
-	add_styled_key(ur2, "AC", BTN_CLEAR, &font_ui_22_bold, unit_key_cb, "AC");
+	add_styled_key(ur2, tr("calc_clear"), BTN_CLEAR, &font_ui_20_bold, unit_key_cb, "AC");
 
 	lv_obj_t *ur3 = make_flex_row(pad, kh, 10);
 	add_styled_key(ur3, "1", BTN_NUM, &font_ui_26, unit_key_cb, "1");
@@ -1667,7 +1670,7 @@ static void graph_update_info(void) {
 		char lx[24], rx[24];
 		calc_format_num(x0, lx, sizeof(lx));
 		calc_format_num(x1, rx, sizeof(rx));
-		lv_label_set_text_fmt(graph_info_lbl, "X:[%s, %s]  (%s)", lx, rx, tr("calc_graph_hint"));
+		lv_label_set_text_fmt(graph_info_lbl, "横轴:[%s, %s] · %s", lx, rx, tr("calc_graph_hint"));
 	}
 }
 
@@ -2136,7 +2139,7 @@ static void build_graph_panel(lv_obj_t *parent, int w, int h) {
 	lv_obj_align(graph_toolbar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 	add_styled_key(graph_toolbar, "+", BTN_NUM, &font_ui_24, graph_tool_cb, (void *)(intptr_t)0);
 	add_styled_key(graph_toolbar, "−", BTN_NUM, &font_ui_24, graph_tool_cb, (void *)(intptr_t)1);
-	add_styled_key(graph_toolbar, "1:1", BTN_SCI, &font_ui_16, graph_tool_cb, (void *)(intptr_t)2);
+	add_styled_key(graph_toolbar, tr("calc_reset"), BTN_SCI, &font_ui_16, graph_tool_cb, (void *)(intptr_t)2);
 	graph_trace_btn = make_pill_btn(graph_toolbar, 80, tb_h, tr("calc_trace"), &font_ui_16, graph_tool_cb,
 									(void *)(intptr_t)3, &graph_trace_lbl);
 	lv_obj_set_flex_grow(graph_trace_btn, 1);
@@ -2224,7 +2227,7 @@ static void build_graph_panel(lv_obj_t *parent, int w, int h) {
 	add_styled_key(gr3, "8", BTN_NUM, &font_ui_22, graph_ed_key_cb, "8");
 	add_styled_key(gr3, "9", BTN_NUM, &font_ui_22, graph_ed_key_cb, "9");
 	add_styled_key(gr3, "+", BTN_OP, &font_ui_22, graph_ed_key_cb, "+");
-	add_styled_key(gr3, "AC", BTN_CLEAR, &font_ui_18, graph_ed_key_cb, "AC");
+	add_styled_key(gr3, tr("calc_clear"), BTN_CLEAR, &font_ui_18, graph_ed_key_cb, "AC");
 
 	lv_obj_t *gr4 = make_flex_row(gpad, kh5, 6);
 	add_styled_key(gr4, "4", BTN_NUM, &font_ui_22, graph_ed_key_cb, "4");
