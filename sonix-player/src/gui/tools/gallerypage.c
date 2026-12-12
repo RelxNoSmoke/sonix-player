@@ -32,13 +32,13 @@ lv_obj_t *gallerypage_screen;
 #define GRID_GAP 8
 
 typedef struct {
-	char path[640];
-	char name[128];
+	char path[1024];
+	char name[256];
 	int folder_idx;
 } gallery_item_t;
 
 typedef struct {
-	char rel_name[96];
+	char rel_name[256];
 } gallery_folder_t;
 
 typedef struct {
@@ -99,7 +99,7 @@ typedef struct {
 	bool pending;
 	uint32_t gen;
 	int item_idx;
-	char path[640];
+	char path[1024];
 	int w, h;
 } worker_job_t;
 
@@ -155,8 +155,8 @@ static void scan_dir(const char *dir_path, const char *rel_label, int depth) {
 	if (!d)
 		return;
 
-	char subdirs[16][640];
-	char subrels[16][96];
+	char subdirs[16][1024];
+	char subrels[16][256];
 	int nsub = 0;
 
 	struct dirent *ent;
@@ -166,15 +166,17 @@ static void scan_dir(const char *dir_path, const char *rel_label, int depth) {
 		if (ent->d_name[0] == '.')
 			continue;
 
-		char full[640];
-		snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+		char full[1024];
+		int fn = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+		if (fn < 0 || (size_t)fn >= sizeof(full))
+			continue;
 		struct stat st;
 		if (stat(full, &st) != 0)
 			continue;
 
 		if (S_ISDIR(st.st_mode)) {
 			if (!is_skipped_dir(ent->d_name) && depth < 2 && nsub < 16) {
-				snprintf(subdirs[nsub], sizeof(subdirs[0]), "%s", full);
+				memcpy(subdirs[nsub], full, sizeof(subdirs[0]));
 				snprintf(subrels[nsub], sizeof(subrels[0]), "%s", ent->d_name);
 				nsub++;
 			}
@@ -183,7 +185,7 @@ static void scan_dir(const char *dir_path, const char *rel_label, int depth) {
 			if (fi < 0)
 				continue;
 			gallery_item_t *it = &items[item_count++];
-			snprintf(it->path, sizeof(it->path), "%s", full);
+			memcpy(it->path, full, sizeof(it->path));
 			snprintf(it->name, sizeof(it->name), "%s", ent->d_name);
 			it->folder_idx = fi;
 		}
@@ -212,8 +214,10 @@ static void scan_all_photos(void) {
 
 	static const char *const PRIO[] = {"Pictures", "Photos", "Images", "DCIM", "Wallpaper"};
 	for (size_t i = 0; i < sizeof(PRIO) / sizeof(PRIO[0]) && item_count < GALLERY_MAX_ITEMS; i++) {
-		char sub[640];
-		snprintf(sub, sizeof(sub), "%s/%s", root, PRIO[i]);
+		char sub[1024];
+		int sn = snprintf(sub, sizeof(sub), "%s/%s", root, PRIO[i]);
+		if (sn < 0 || (size_t)sn >= sizeof(sub))
+			continue;
 		struct stat st;
 		if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
 			scan_dir(sub, PRIO[i], 1);
@@ -227,8 +231,10 @@ static void scan_all_photos(void) {
 		while ((ent = readdir(d)) != NULL && item_count < GALLERY_MAX_ITEMS) {
 			if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0 || ent->d_name[0] == '.')
 				continue;
-			char full[640];
-			snprintf(full, sizeof(full), "%s/%s", root, ent->d_name);
+			char full[1024];
+			int fn = snprintf(full, sizeof(full), "%s/%s", root, ent->d_name);
+			if (fn < 0 || (size_t)fn >= sizeof(full))
+				continue;
 			struct stat st;
 			if (stat(full, &st) != 0)
 				continue;
@@ -236,7 +242,7 @@ static void scan_all_photos(void) {
 				int fi = ensure_folder("/");
 				if (fi >= 0) {
 					gallery_item_t *it = &items[item_count++];
-					snprintf(it->path, sizeof(it->path), "%s", full);
+					memcpy(it->path, full, sizeof(it->path));
 					snprintf(it->name, sizeof(it->name), "%s", ent->d_name);
 					it->folder_idx = fi;
 				}

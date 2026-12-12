@@ -589,7 +589,7 @@ void calc_solve_general(const char *eq_str, bool deg_mode, double ans, char *out
 				} else if ((y0 < 0.0 && y1 > 0.0) || (y0 > 0.0 && y1 < 0.0)) {
 					// Avoid vertical asymptotes where jump is huge and derivative grows
 					if (fabs(y1 - y0) < 1e4) {
-						double a = x0, b = x1, fa = y0, fb = y1;
+						double a = x0, b = x1, fa = y0;
 						for (int it = 0; it < 60; it++) {
 							double m = 0.5 * (a + b), fm = 0.0;
 							if (!eval_eq_residual(lhs, rhs, m, deg_mode, ans, &fm)) {
@@ -601,7 +601,6 @@ void calc_solve_general(const char *eq_str, bool deg_mode, double ans, char *out
 							}
 							if ((fa < 0.0 && fm > 0.0) || (fa > 0.0 && fm < 0.0)) {
 								b = m;
-								fb = fm;
 							} else {
 								a = m;
 								fa = fm;
@@ -803,22 +802,6 @@ static frac_t f_div(frac_t a, frac_t b) {
 	if (b.n == 0 || a.d == 0 || b.d == 0)
 		return (frac_t){0, 0};
 	return f_mul(a, (frac_t){b.d, b.n});
-}
-
-static frac_t f_pow(frac_t a, int exp) {
-	if (a.d == 0)
-		return a;
-	if (exp < 0) {
-		if (a.n == 0)
-			return (frac_t){0, 0};
-		a = f_norm(a.d, a.n);
-		exp = -exp;
-	}
-	frac_t res = {1, 1};
-	for (int i = 0; i < exp; i++) {
-		res = f_mul(res, a);
-	}
-	return res;
 }
 
 static void append_sup(char *buf, size_t sz, int exp) {

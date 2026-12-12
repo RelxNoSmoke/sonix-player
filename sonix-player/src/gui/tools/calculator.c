@@ -1817,7 +1817,7 @@ static void graph_draw_cb(lv_event_t *e) {
 			double yv = 0.0;
 			if (calc_eval_x(graph_f[fi], g_trace_x, false, 0.0, &yv) == CALC_OK) {
 				float ty = (float)area.y2 - (float)((yv - ymin) / yspan) * h;
-				if (ty >= (float)area->y1 && ty <= (float)area->y2) {
+				if (ty >= (float)area.y1 && ty <= (float)area.y2) {
 					lv_draw_rect_dsc_t cd;
 					lv_draw_rect_dsc_init(&cd);
 					cd.bg_color = lv_color_hex(COLORS[fi]);
