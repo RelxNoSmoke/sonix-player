@@ -195,12 +195,55 @@ const char *epub_zip_name(const epub_zip_t *zip, uint32_t index) {
 	return zip->names + zip->entries[index].name_offset;
 }
 
+static int hex_nibble(char c) {
+	if (c >= '0' && c <= '9') {
+		return c - '0';
+	}
+	if (c >= 'a' && c <= 'f') {
+		return c - 'a' + 10;
+	}
+	if (c >= 'A' && c <= 'F') {
+		return c - 'A' + 10;
+	}
+	return -1;
+}
+
+static bool percent_decoded_matches(const char *zip_name, const char *target) {
+	const char *p = zip_name;
+	const char *q = target;
+	while (*p && *q) {
+		unsigned char ch = (unsigned char)*p;
+		if (p[0] == '%' && p[1] && p[2]) {
+			int hi = hex_nibble(p[1]);
+			int lo = hex_nibble(p[2]);
+			if (hi >= 0 && lo >= 0 && ((hi << 4) | lo) != 0) {
+				ch = (unsigned char)((hi << 4) | lo);
+				p += 3;
+			} else {
+				p++;
+			}
+		} else {
+			p++;
+		}
+		if (ch != (unsigned char)*q) {
+			return false;
+		}
+		q++;
+	}
+	return *p == '\0' && *q == '\0';
+}
+
 int epub_zip_find(const epub_zip_t *zip, const char *name) {
 	if (!name || !zip->count) {
 		return -1;
 	}
 	for (uint32_t i = 0; i < zip->count; i++) {
 		if (strcmp(zip->names + zip->entries[i].name_offset, name) == 0) {
+			return (int)i;
+		}
+	}
+	for (uint32_t i = 0; i < zip->count; i++) {
+		if (percent_decoded_matches(zip->names + zip->entries[i].name_offset, name)) {
 			return (int)i;
 		}
 	}

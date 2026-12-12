@@ -28,14 +28,27 @@
 
 typedef struct {
 	const char *path; // inside the ZIP, already resolved against the OPF folder
+	uint64_t txt_offset;
+	uint32_t txt_len;
 } epub_spine_entry_t;
+
+typedef enum {
+	TXT_ENC_UTF8 = 0,
+	TXT_ENC_UTF16LE,
+	TXT_ENC_UTF16BE,
+	TXT_ENC_GBK,
+} txt_encoding_t;
 
 struct ebook {
 	// Everything in here that is a pointer points into one of the two arenas,
-	// except `zip.file`, which is a FILE* and is closed by ebook_close().
+	// except `zip.file` / `txt_file`, which is a FILE* and is closed by
+	// ebook_close().
 	epub_arena_t book_arena;
 	epub_arena_t chapter_arena;
 	epub_zip_t zip;
+	bool is_txt;
+	FILE *txt_file;
+	uint8_t txt_encoding;
 
 	char *path;	 // the .epub on the card
 	char *title;
@@ -92,5 +105,11 @@ bool epub_parse_chapter(ebook_t *book, const char *xhtml);
 // "../" and "./", and strips any "#fragment". Into `out`, which is `out_size`
 // bytes. False when it does not fit.
 bool epub_resolve_path(char *out, size_t out_size, const char *base, const char *href, size_t href_len);
+
+// txt_book.c: streaming plain-text (.txt) book engine supporting UTF-8,
+// UTF-16 LE/BE, and GBK with automatic chapter detection and section paging.
+bool txt_path_is_txt(const char *path);
+bool txt_book_open(ebook_t *book, const char *path);
+bool txt_book_open_chapter(ebook_t *book, uint32_t spine_index);
 
 #endif /* EPUB_INTERNAL_H */

@@ -23,14 +23,23 @@
 // after the reader's objects are deleted, never before.
 // ---------------------------------------------------------------------------
 
-// Opens the regular face at `size` pixels. False when neither folder has
-// Bookerly -- the reader then falls back to the interface font, which is
+// Which script/face family the open book is set in.
+typedef enum {
+	EBOOK_SCRIPT_LATIN = 0,
+	EBOOK_SCRIPT_JAPANESE,
+	EBOOK_SCRIPT_CHINESE,
+} ebook_script_t;
+
+// Opens the regular face at `size` pixels. False when no primary face was
+// found -- the reader then falls back to the interface font, which is
 // a worse book but still a book.
 //
-// `japanese` sets the book in the interface's Japanese faces (Rodin, regular
-// and bold, from the firmware's fonts folder or the card's .local/fonts)
-// instead: Bookerly has no kana or kanji.
-bool ebookfonts_open(const char *sd_root, int size, bool japanese);
+// `EBOOK_SCRIPT_JAPANESE` sets the book in the interface's Japanese faces
+// (Rodin, regular and bold, with MiSans fallback for missing kanji);
+// `EBOOK_SCRIPT_CHINESE` sets the book directly in the interface's MiSans
+// faces (`default.otf` / `bold.otf`); `EBOOK_SCRIPT_LATIN` uses Bookerly with
+// MiSans chained as fallback so embedded Chinese text renders cleanly.
+bool ebookfonts_open(const char *sd_root, int size, ebook_script_t script);
 
 // Everything above, undone. Safe when nothing was opened.
 void ebookfonts_close(void);

@@ -37,6 +37,40 @@ typedef struct {
 
 #define MANIFEST_MAX 8192
 
+static int hex_val(char c) {
+	if (c >= '0' && c <= '9') {
+		return c - '0';
+	}
+	if (c >= 'a' && c <= 'f') {
+		return c - 'a' + 10;
+	}
+	if (c >= 'A' && c <= 'F') {
+		return c - 'A' + 10;
+	}
+	return -1;
+}
+
+static size_t percent_decode(const char *src, size_t len, char *out, size_t out_size) {
+	size_t w = 0;
+	for (size_t i = 0; i < len && w + 1 < out_size; i++) {
+		if (src[i] == '%' && i + 2 < len) {
+			int hi = hex_val(src[i + 1]);
+			int lo = hex_val(src[i + 2]);
+			if (hi >= 0 && lo >= 0) {
+				unsigned char b = (unsigned char)((hi << 4) | lo);
+				if (b != 0) {
+					out[w++] = (char)b;
+					i += 2;
+					continue;
+				}
+			}
+		}
+		out[w++] = src[i];
+	}
+	out[w] = '\0';
+	return w;
+}
+
 bool epub_resolve_path(char *out, size_t out_size, const char *base, const char *href, size_t href_len) {
 	// A fragment names a place inside a document, and this reader opens whole
 	// documents, so it is cut here rather than in three callers.
@@ -49,6 +83,14 @@ bool epub_resolve_path(char *out, size_t out_size, const char *base, const char 
 	if (!href_len) {
 		return false;
 	}
+
+	char decoded_buf[1024];
+	size_t decoded_len = percent_decode(href, href_len, decoded_buf, sizeof(decoded_buf));
+	if (!decoded_len) {
+		return false;
+	}
+	href = decoded_buf;
+	href_len = decoded_len;
 
 	// An absolute path inside the archive ignores the base.
 	if (href[0] == '/') {

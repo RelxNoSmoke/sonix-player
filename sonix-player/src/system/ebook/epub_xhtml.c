@@ -456,8 +456,43 @@ bool epub_parse_chapter(ebook_t *book, const char *xhtml) {
 			if (p.skip_depth > 0 || p.hidden_depth > 0) {
 				continue;
 			}
-			size_t len = epub_xml_unescape(decoded, sizeof(decoded), x.text, x.text_len);
-			if (!add_run(&p, decoded, len)) {
+			// Long Chinese paragraphs can exceed 4 KB without intervening markup,
+			// so unescape and append in chunks on clean UTF-8 / entity boundaries.
+			size_t pos = 0;
+			bool oom = false;
+			while (pos < x.text_len) {
+				size_t chunk = x.text_len - pos;
+				if (chunk > 2048u) {
+					chunk = 2048u;
+					while (chunk > 0 && ((unsigned char)x.text[pos + chunk] & 0xC0u) == 0x80u) {
+						chunk--;
+					}
+					// Do not split an XML/HTML entity (&...;) across the cut.
+					size_t back_limit = chunk > 12u ? chunk - 12u : 0u;
+					for (size_t k = chunk; k > back_limit; k--) {
+						char ch = x.text[pos + k - 1u];
+						if (ch == ';') {
+							break;
+						}
+						if (ch == '&') {
+							if (k - 1u > 0u) {
+								chunk = k - 1u;
+							}
+							break;
+						}
+					}
+					if (chunk == 0u) {
+						chunk = x.text_len - pos > 2048u ? 2048u : x.text_len - pos;
+					}
+				}
+				size_t len = epub_xml_unescape(decoded, sizeof(decoded), x.text + pos, chunk);
+				if (!add_run(&p, decoded, len)) {
+					oom = true;
+					break;
+				}
+				pos += chunk;
+			}
+			if (oom) {
 				break;
 			}
 			continue;

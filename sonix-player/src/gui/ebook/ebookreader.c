@@ -567,7 +567,10 @@ static uint32_t chars_that_fit(lv_obj_t *parent, const ebook_block_t *b, uint32_
 				while (lead > 0 && (t[lead] & 0xC0u) == 0x80u) {
 					lead--;
 				}
-				if (t[lead] >= 0xE3u) {
+				bool is_cjk_dash_quote = (t[lead] == 0xE2u && lead + 2 < sp->length && t[lead + 1] == 0x80u &&
+										  (t[lead + 2] == 0x94u || t[lead + 2] == 0x99u ||
+										   t[lead + 2] == 0x9Du || t[lead + 2] == 0xA6u));
+				if (t[lead] >= 0xE3u || is_cjk_dash_quote) {
 					return low - (within - k); // after a CJK character
 				}
 			}
@@ -2697,7 +2700,10 @@ void ebookreader_open(const char *path) {
 	}
 
 	tategaki = ebook_is_vertical(book);
-	ebookfonts_open(g_cfg->sd_root_path, opt_size, ebook_is_japanese(book));
+	ebook_script_t script = ebook_is_japanese(book) ? EBOOK_SCRIPT_JAPANESE
+							: ebook_is_chinese(book) ? EBOOK_SCRIPT_CHINESE
+													 : EBOOK_SCRIPT_LATIN;
+	ebookfonts_open(g_cfg->sd_root_path, opt_size, script);
 	choose_word_gap();
 
 	// The strip may have grown or shrunk since the last book: its options live

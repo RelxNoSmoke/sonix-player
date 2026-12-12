@@ -9,6 +9,7 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
+#include "src/system/core/gbk.h"
 #include "src/system/core/lang.h"
 
 lv_obj_t *textview_screen;
@@ -154,6 +155,27 @@ static char *decode(const unsigned char *raw, size_t len) {
 				prev = 0x80;
 			}
 			i += n;
+		}
+	} else if (gbk_looks_like_gbk(raw, len)) {
+		char *tmp = malloc(len * 3 + 1);
+		if (tmp) {
+			size_t ulen = gbk_to_utf8(raw, len, tmp, len * 3 + 1);
+			const unsigned char *u = (const unsigned char *)tmp;
+			for (size_t i = 0; i < ulen;) {
+				size_t n = utf8_len(u + i, ulen - i);
+				if (n == 0) {
+					n = 1;
+				}
+				if (u[i] < 0x80) {
+					o += put_char(out + o, u[i], &prev);
+				} else {
+					memcpy(out + o, u + i, n);
+					o += n;
+					prev = 0x80;
+				}
+				i += n;
+			}
+			free(tmp);
 		}
 	} else {
 		for (size_t i = 0; i < len; i++) {

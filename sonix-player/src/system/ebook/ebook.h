@@ -104,6 +104,10 @@ const char *ebook_path(const ebook_t *book);
 // Japanese face rather than Bookerly, which has no kana or kanji.
 bool ebook_is_japanese(const ebook_t *book);
 
+// A book whose dc:language is Chinese ("zh", "zh-CN", "zh-TW", "chi", "zho")
+// or a Chinese .txt book. It is set directly in MiSans CJK.
+bool ebook_is_chinese(const ebook_t *book);
+
 // A Japanese book whose spine runs right to left: set in vertical columns, read
 // from the right, and turned towards the left. The spine's
 // page-progression-direction is what says so; a Japanese book without it is

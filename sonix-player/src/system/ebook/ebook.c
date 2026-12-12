@@ -24,11 +24,17 @@ ebook_t *ebook_open(const char *path) {
 	if (!book->path) {
 		goto fail;
 	}
-	if (!epub_zip_open(&book->zip, path, &book->book_arena)) {
-		goto fail;
-	}
-	if (!epub_read_structure(book)) {
-		goto fail;
+	if (txt_path_is_txt(path)) {
+		if (!txt_book_open(book, path)) {
+			goto fail;
+		}
+	} else {
+		if (!epub_zip_open(&book->zip, path, &book->book_arena)) {
+			goto fail;
+		}
+		if (!epub_read_structure(book)) {
+			goto fail;
+		}
 	}
 
 	if (!book->title) {
@@ -51,6 +57,10 @@ void ebook_close(ebook_t *book) {
 	if (!book) {
 		return;
 	}
+	if (book->txt_file) {
+		fclose(book->txt_file);
+		book->txt_file = NULL;
+	}
 	epub_zip_close(&book->zip);
 	arena_destroy(&book->chapter_arena);
 	arena_destroy(&book->book_arena);
@@ -65,6 +75,21 @@ bool ebook_is_japanese(const ebook_t *book) {
 	const char *lang = book && book->language ? book->language : "";
 	return (lang[0] == 'j' || lang[0] == 'J') && (lang[1] == 'a' || lang[1] == 'A') &&
 		   (lang[2] == '\0' || lang[2] == '-' || lang[2] == '_');
+}
+
+bool ebook_is_chinese(const ebook_t *book) {
+	const char *lang = book && book->language ? book->language : "";
+	if ((lang[0] == 'z' || lang[0] == 'Z') && (lang[1] == 'h' || lang[1] == 'H') &&
+		(lang[2] == '\0' || lang[2] == '-' || lang[2] == '_')) {
+		return true;
+	}
+	if (((lang[0] == 'c' || lang[0] == 'C') && (lang[1] == 'h' || lang[1] == 'H') &&
+		 (lang[2] == 'i' || lang[2] == 'I')) ||
+		((lang[0] == 'z' || lang[0] == 'Z') && (lang[1] == 'h' || lang[1] == 'H') &&
+		 (lang[2] == 'o' || lang[2] == 'O'))) {
+		return lang[3] == '\0' || lang[3] == '-' || lang[3] == '_';
+	}
+	return false;
 }
 
 bool ebook_is_vertical(const ebook_t *book) { return book && book->rtl && ebook_is_japanese(book); }
@@ -204,6 +229,18 @@ void *ebook_peek_cover(const char *path, uint32_t *size_out, char *title, size_t
 	if (title && title_size) {
 		title[0] = '\0';
 	}
+	if (txt_path_is_txt(path)) {
+		if (title && title_size) {
+			const char *slash = strrchr(path, '/');
+			const char *base = slash ? slash + 1 : path;
+			size_t blen = strlen(base);
+			if (blen > 4) {
+				blen -= 4;
+			}
+			snprintf(title, title_size, "%.*s", (int)blen, base);
+		}
+		return NULL;
+	}
 
 	// A whole book is opened and closed for one picture. That is the cheap way
 	// round: the alternative is a second path through the OPF that would have
@@ -245,6 +282,10 @@ bool ebook_open_chapter(ebook_t *book, uint32_t spine_index) {
 	// exists to prevent -- and the failure path below would then leave the old
 	// one half-replaced.
 	ebook_close_chapter(book);
+
+	if (book->is_txt) {
+		return txt_book_open_chapter(book, spine_index);
+	}
 
 	int index = epub_zip_find(&book->zip, book->spine[spine_index].path);
 	if (index < 0) {

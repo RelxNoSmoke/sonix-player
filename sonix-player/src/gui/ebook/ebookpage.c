@@ -208,7 +208,15 @@ static void scan_folder(void) {
 	struct dirent *de;
 	while ((de = readdir(d)) != NULL && shelf_count < SHELF_MAX) {
 		size_t len = strlen(de->d_name);
-		if (len < 6 || len >= sizeof(shelf[0].file) || strcasecmp(de->d_name + len - 5, ".epub") != 0) {
+		if (len >= sizeof(shelf[0].file)) {
+			continue;
+		}
+		int ext_len = 0;
+		if (len >= 6 && strcasecmp(de->d_name + len - 5, ".epub") == 0) {
+			ext_len = 5;
+		} else if (len >= 5 && strcasecmp(de->d_name + len - 4, ".txt") == 0) {
+			ext_len = 4;
+		} else {
 			continue;
 		}
 		shelf_entry_t *entry = &shelf[shelf_count];
@@ -216,7 +224,7 @@ static void scan_folder(void) {
 		memcpy(entry->file, de->d_name, len + 1);
 		// The name without the extension, until the book is opened and says
 		// what it is really called.
-		snprintf(entry->name, sizeof(entry->name), "%.*s", (int)(len - 5), de->d_name);
+		snprintf(entry->name, sizeof(entry->name), "%.*s", (int)(len - (size_t)ext_len), de->d_name);
 		shelf_count++;
 	}
 	closedir(d);

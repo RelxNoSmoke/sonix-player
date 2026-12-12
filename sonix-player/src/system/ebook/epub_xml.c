@@ -25,6 +25,9 @@ static const char *strip_prefix(const char *name, size_t len, size_t *out_len) {
 
 void epub_xml_init(epub_xml_t *x, const char *doc) {
 	memset(x, 0, sizeof(*x));
+	if (doc && (unsigned char)doc[0] == 0xEFu && (unsigned char)doc[1] == 0xBBu && (unsigned char)doc[2] == 0xBFu) {
+		doc += 3;
+	}
 	x->cursor = doc ? doc : "";
 }
 
@@ -277,6 +280,8 @@ static const struct {
 	{"egrave", 0x00E8}, {"agrave", 0x00E0}, {"igrave", 0x00EC}, {"ograve", 0x00F2}, {"ugrave", 0x00F9},
 	{"deg", 0x00B0},  {"copy", 0x00A9},  {"reg", 0x00AE},	{"trade", 0x2122}, {"bull", 0x2022},
 	{"middot", 0x00B7}, {"euro", 0x20AC}, {"pound", 0x00A3},  {"sect", 0x00A7},
+	{"ensp", 0x2002},   {"emsp", 0x2003}, {"thinsp", 0x2009}, {"times", 0x00D7},
+	{"divide", 0x00F7}, {"plusmn", 0x00B1},
 };
 
 size_t epub_xml_unescape(char *out, size_t out_size, const char *text, size_t len) {
