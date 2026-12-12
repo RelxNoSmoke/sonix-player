@@ -24,8 +24,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential git wget curl xz-utils bzip2 gzip patch \
-            texinfo automake libtool autoconf bison flex gawk \
-            libgmp-dev libmpfr-dev libmpc-dev pkg-config python3 \
+            texinfo automake libtool libtool-bin gettext autopoint autoconf bison flex gawk \
+            libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev libglib2.0-dev pkg-config python3 \
             p7zip-full squashfs-tools genisoimage rsync \
             libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
 
@@ -45,6 +45,15 @@ jobs:
         run: |
           chmod +x sonix-player/rockboxdev/rockboxdev.sh
           make -C sonix-player target -j$(nproc)
+
+      - name: Dump toolchain build logs on failure
+        if: failure()
+        run: |
+          for f in sonix-player/tmp/rbdev-build/build-*.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f (last 80 lines) ==="
+            tail -n 80 "$f"
+          done
 
       - name: Download stock HiBy R1 V2.0 firmware
         run: |
@@ -68,5 +77,6 @@ jobs:
           name: sonix-r1-fastcover
           path: |
             sonix-packer/r1.upt
+            sonix-player/sonix_player
             sonix-player/sonix_player_debug
           if-no-files-found: error
