@@ -57,6 +57,10 @@ static bool is_supported_image(const uint8_t *data, size_t size) {
 	if (memcmp(data, "GIF8", 4) == 0 && (data[4] == '7' || data[4] == '9') && data[5] == 'a')
 		return true;
 
+	// BMP: 'B' 'M'
+	if (data[0] == 'B' && data[1] == 'M')
+		return true;
+
 	return false;
 }
 
@@ -1229,4 +1233,19 @@ bool albumart_load_candidate(const char *filepath, int index, albumart_t *out) {
 		return read_whole_file(cover_path, out);
 
 	return false;
+}
+
+bool albumart_load_image_file(const char *path, albumart_t *out) {
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	if (!path || !path[0])
+		return false;
+
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 12 ||
+		(uint64_t)st.st_size > ALBUMART_MAP_MAX_BYTES) {
+		return false;
+	}
+	return take_file_range(out, path, 0, (size_t)st.st_size);
 }

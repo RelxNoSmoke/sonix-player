@@ -212,8 +212,10 @@ static bool decode_raw(const uint8_t *data, size_t size, int max_box, raw_image_
 		if (peak > 0) {
 			fprintf(stderr, "cover: skipping jpeg artwork, decoding it would need about %zu KB (budget %zu KB)\n",
 					peak / 1024, decode_budget_bytes() / 1024);
+			return false;
 		}
-		return false;
+		// Unhandled JPEG variant (e.g. 4-component CMYK): fall through to the
+		// memory-budgeted stb_image loader below.
 	}
 
 	if (size >= 4 && data[0] == 0x89 && data[1] == 'P' && max_box > 0) {
@@ -1464,41 +1466,23 @@ bool cover_load_for_dir(const char *dirpath, int box_w, int box_h, cover_fit_t f
 // AirPlay is the caller: shairport writes the artwork the phone sent to
 // /tmp/cover-<md5>.jpg and reports the path, so there is nothing to look up.
 bool cover_load_image_file(const char *path, int box_w, int box_h, cover_fit_t fit, cover_image_t *out) {
+	if (!out)
+		return false;
 	memset(out, 0, sizeof(*out));
 
 	if (!path || !path[0])
 		return false;
 
-	FILE *f = fopen(path, "rb");
-	if (!f)
+	albumart_t art;
+	if (!albumart_load_image_file(path, &art))
 		return false;
-
-	fseek(f, 0, SEEK_END);
-	long size = ftell(f);
-	fseek(f, 0, SEEK_SET);
-
-	if (size <= 0 || (size_t)size > ALBUMART_MAX_BYTES) {
-		fclose(f);
-		return false;
-	}
-
-	uint8_t *data = malloc((size_t)size);
-	if (!data) {
-		fclose(f);
-		return false;
-	}
-
-	size_t got = fread(data, 1, (size_t)size, f);
-	fclose(f);
-
-	if (got != (size_t)size) {
-		free(data);
-		return false;
-	}
 
 	image_request_t req = {.w = box_w, .h = box_h, .fit = fit, .backdrop = false};
-	bool ok = build_images_safely(data, got, &req, 1, out);
-	free(data);
+	bool ok = build_images_safely(art.data, art.size, &req, 1, out) && !albumart_faulted(&art);
+	albumart_free(&art);
+	if (!ok) {
+		cover_free(out);
+	}
 	return ok;
 }
 

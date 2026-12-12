@@ -134,6 +134,11 @@ uint8_t *jpeg_scaled_decode(const uint8_t *data, size_t size, int min_box, int *
 		scale++;
 	}
 
+	#define JPEG_OUT_MAX_BYTES (3u * 1024u * 1024u)
+	while (scale < 3 && (size_t)(jd.width >> scale) * (size_t)(jd.height >> scale) * 3u > JPEG_OUT_MAX_BYTES) {
+		scale++;
+	}
+
 	io.out_w = jd.width >> scale;
 	io.out_h = jd.height >> scale;
 	if (io.out_w < 1 || io.out_h < 1) {

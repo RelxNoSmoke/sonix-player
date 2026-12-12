@@ -28,6 +28,9 @@ lv_obj_t *gallerypage_screen;
 #define GALLERY_MAX_ITEMS 240
 #define GALLERY_MAX_FOLDERS 16
 #define THUMB_POOL_SIZE 24
+#define THUMB_DECODE_SZ 96
+#define VIEWER_DECODE_W 320
+#define VIEWER_DECODE_H 480
 #define GRID_COLS 3
 #define GRID_GAP 8
 
@@ -86,6 +89,7 @@ static bool hud_visible = true;
 static int viewer_pos = 0; // index into filtered_indices[]
 static cover_image_t viewer_cover;
 static bool viewer_has_img = false;
+static int viewer_base_scale = 256;
 static int zoom_scale = 256; // 256 = 1x, 384 = 1.5x, 512 = 2x, 768 = 3x
 static int rot_deg = 0;		 // 0, 90, 180, 270
 static int pan_x = 0, pan_y = 0;
@@ -280,6 +284,7 @@ static void thumb_release_slot(int s) {
 		for (int f = 0; f < filtered_count && f < tile_obj_count; f++) {
 			if (filtered_indices[f] == idx && tile_imgs[f]) {
 				lv_image_set_src(tile_imgs[f], &icon_files_image);
+				lv_image_set_scale(tile_imgs[f], 256);
 				lv_obj_set_style_image_recolor_opa(tile_imgs[f], LV_OPA_COVER, 0);
 				lv_obj_set_style_image_opa(tile_imgs[f], LV_OPA_40, 0);
 				break;
@@ -335,9 +340,18 @@ static void on_worker_result(void *user) {
 		viewer_cover.dsc.data = viewer_cover.pixels;
 		viewer_has_img = true;
 
+		int sw = (int)viewer_cover.dsc.header.w;
+		int sh = (int)viewer_cover.dsc.header.h;
+		int sx = sw > 0 ? ((int)g_cfg->screen_width * 256) / sw : 256;
+		int sy = sh > 0 ? ((int)g_cfg->screen_height * 256) / sh : 256;
+		viewer_base_scale = sx < sy ? sx : sy;
+		if (viewer_base_scale < 256) {
+			viewer_base_scale = 256;
+		}
+
 		lv_image_set_src(viewer_img, &viewer_cover.dsc);
 		lv_image_set_pivot(viewer_img, viewer_cover.dsc.header.w / 2, viewer_cover.dsc.header.h / 2);
-		lv_image_set_scale(viewer_img, (uint32_t)zoom_scale);
+		lv_image_set_scale(viewer_img, (uint32_t)((viewer_base_scale * zoom_scale) / 256));
 		lv_image_set_rotation(viewer_img, rot_deg * 10);
 		lv_obj_align(viewer_img, LV_ALIGN_CENTER, pan_x, pan_y);
 		lv_obj_set_hidden(viewer_img, false);
@@ -369,6 +383,11 @@ static void on_worker_result(void *user) {
 			lv_obj_set_style_image_recolor_opa(tile_imgs[f], LV_OPA_TRANSP, 0);
 			lv_obj_set_style_image_opa(tile_imgs[f], LV_OPA_COVER, 0);
 			lv_image_set_src(tile_imgs[f], &thumb_pool[slot].img.dsc);
+			int tw = (int)thumb_pool[slot].img.dsc.header.w;
+			int th = (int)thumb_pool[slot].img.dsc.header.h;
+			lv_image_set_pivot(tile_imgs[f], tw / 2, th / 2);
+			int tscale = (tw > 0 && tw < tile_sz) ? (tile_sz * 256 + tw / 2) / tw : 256;
+			lv_image_set_scale(tile_imgs[f], (uint32_t)tscale);
 			break;
 		}
 	}
@@ -501,8 +520,8 @@ static void request_visible_thumbs(void) {
 		thumb_job.gen = session_gen;
 		thumb_job.item_idx = idx;
 		snprintf(thumb_job.path, sizeof(thumb_job.path), "%s", items[idx].path);
-		thumb_job.w = tile_sz;
-		thumb_job.h = tile_sz;
+		thumb_job.w = THUMB_DECODE_SZ;
+		thumb_job.h = THUMB_DECODE_SZ;
 		thumb_job.pending = true;
 		pthread_cond_signal(&w_cond);
 		pthread_mutex_unlock(&w_lock);
@@ -537,6 +556,7 @@ static void viewer_load_current(void) {
 	int idx = filtered_indices[viewer_pos];
 
 	viewer_drop_image();
+	viewer_base_scale = 256;
 	zoom_scale = 256;
 	rot_deg = 0;
 	pan_x = 0;
@@ -552,8 +572,8 @@ static void viewer_load_current(void) {
 	viewer_job.gen = session_gen;
 	viewer_job.item_idx = idx;
 	snprintf(viewer_job.path, sizeof(viewer_job.path), "%s", items[idx].path);
-	viewer_job.w = g_cfg->screen_width;
-	viewer_job.h = g_cfg->screen_height;
+	viewer_job.w = VIEWER_DECODE_W;
+	viewer_job.h = VIEWER_DECODE_H;
 	viewer_job.pending = true;
 	pthread_cond_signal(&w_cond);
 	pthread_mutex_unlock(&w_lock);
@@ -562,6 +582,8 @@ static void viewer_load_current(void) {
 static void viewer_open_at(int pos) {
 	if (pos < 0 || pos >= filtered_count)
 		return;
+	release_all_thumbs();
+	malloc_trim(0);
 	in_viewer = true;
 	hud_visible = true;
 	viewer_pos = pos;
@@ -596,7 +618,7 @@ static void viewer_step(int delta) {
 static void viewer_apply_transform(void) {
 	if (!viewer_has_img)
 		return;
-	lv_image_set_scale(viewer_img, (uint32_t)zoom_scale);
+	lv_image_set_scale(viewer_img, (uint32_t)((viewer_base_scale * zoom_scale) / 256));
 	lv_image_set_rotation(viewer_img, rot_deg * 10);
 	if (zoom_scale <= 256) {
 		pan_x = 0;

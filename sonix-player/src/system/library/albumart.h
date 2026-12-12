@@ -24,7 +24,7 @@ typedef struct {
 // A picture stored as it is in the file -- a FLAC PICTURE block, an ID3 APIC
 // frame, an MP4 `covr` atom, an APEv2 binary item, a cover file -- is mapped
 // from the file rather than copied into memory, up to this size.
-#define ALBUMART_MAP_MAX_BYTES (32 * 1024 * 1024)
+#define ALBUMART_MAP_MAX_BYTES (64 * 1024 * 1024)
 
 // The largest picture copied into memory: one that has to be decoded on the
 // way (base64 in Ogg comments, an unsynchronised ID3 frame) or that cannot be
@@ -59,6 +59,10 @@ bool albumart_load_for_dir(const char *dirpath, albumart_t *out);
 // that index.
 bool albumart_load_candidate(const char *filepath, int index, albumart_t *out);
 bool albumart_load_dir_candidate(const char *dirpath, int index, albumart_t *out);
+
+// Maps a standalone image file directly into memory (read-only mmap up to
+// ALBUMART_MAP_MAX_BYTES) with SIGBUS protection.
+bool albumart_load_image_file(const char *path, albumart_t *out);
 
 // True when the card went away while a mapped picture was being read: the
 // bytes read since are zeros, and anything made from them is to be thrown

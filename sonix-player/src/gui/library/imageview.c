@@ -54,6 +54,20 @@ static void decoded(void *user) {
 	drop_picture();
 	shown = job->image;
 	lv_image_set_src(picture, &shown.dsc);
+	int sw = (int)shown.dsc.header.w;
+	int sh = (int)shown.dsc.header.h;
+	int fit_scale = 256;
+	if (sw > 0 && sh > 0) {
+		int sx = (box_w * 256) / sw;
+		int sy = (box_h * 256) / sh;
+		fit_scale = sx < sy ? sx : sy;
+		if (fit_scale > 384)
+			fit_scale = 384;
+		if (fit_scale < 256)
+			fit_scale = 256;
+	}
+	lv_image_set_pivot(picture, sw / 2, sh / 2);
+	lv_image_set_scale(picture, (uint32_t)fit_scale);
 	lv_obj_set_hidden(picture, false);
 	free(job);
 }
@@ -84,8 +98,10 @@ void imageview_open(const char *path) {
 		return;
 	}
 	job->generation = generation;
-	job->w = box_w;
-	job->h = box_h;
+	int dec_w = (box_w * 2) / 3;
+	int dec_h = (box_h * 2) / 3;
+	job->w = dec_w > 240 ? dec_w : 240;
+	job->h = dec_h > 240 ? dec_h : 240;
 	snprintf(job->path, sizeof(job->path), "%s", path);
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, decode_worker, job) != 0) {

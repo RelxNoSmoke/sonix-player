@@ -177,13 +177,6 @@ uint8_t *jpeg_planes_decode(const uint8_t *data, size_t size, int box, size_t bu
 	// The floor comes from the smaller of `shown` and the file's own longest
 	// edge, so a file smaller than the box is not held to a resolution it never
 	// had.
-	int shown = box / 2;
-	int natural = shape.w > shape.h ? shape.w : shape.h;
-	if (natural < shown) {
-		shown = natural;
-	}
-	int floor_edge = shown / 2;
-
 	static const int KEEP_STEPS[] = {8, 4, 2, 1};
 	int keep = 8, dst_w = 0, dst_h = 0;
 	size_t peak = 0;
@@ -198,7 +191,7 @@ uint8_t *jpeg_planes_decode(const uint8_t *data, size_t size, int box, size_t bu
 			if (!shape.progressive) {
 				break; // only a progressive file has a coefficient plane to shrink
 			}
-			if (src_w < 1 || src_h < 1 || (src_w < floor_edge && src_h < floor_edge)) {
+			if (src_w < 1 || src_h < 1) {
 				break;
 			}
 		}

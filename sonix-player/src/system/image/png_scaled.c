@@ -269,6 +269,11 @@ uint8_t *png_scaled_decode(const uint8_t *data, size_t size, int min_box, int *o
 		k++;
 	}
 
+	#define PNG_OUT_MAX_BYTES (3u * 1024u * 1024u)
+	while (k < short_side && (size_t)(info.width / k) * (size_t)(info.height / k) * 3u > PNG_OUT_MAX_BYTES) {
+		k++;
+	}
+
 	png_stream_t s;
 	memset(&s, 0, sizeof(s));
 	s.info = info;
