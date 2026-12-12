@@ -3229,21 +3229,115 @@ static void cover_request_size(int *w, int *h) {
 	*h = layout_studio_now ? *w : cover_box_h;
 }
 
-// The next track's cover, made and kept in the cache while this one plays, so
-// that skipping to it, or reaching it, finds it ready instead of decoding it
-// then. Only with the screen on: with it off nobody sees the cover arrive, and
-// the decode would be battery spent on a guess.
+// The next track's cover (and previous track's cover), pre-decoded in RAM while
+// this one plays, so that skipping to either finds it ready as a pointer swap.
+// Only with the screen on: with it off nobody sees the cover arrive, and the
+// decode would be battery spent on a guess.
 static void prefetch_next_cover(void) {
 	if (!power_screen_is_on() || live_mode) {
 		return;
 	}
-	char next[512];
-	if (!playlist_peek_auto(next, sizeof(next)) || strcmp(next, cover_shown_path) == 0) {
-		return;
-	}
 	int w, h;
 	cover_request_size(&w, &h);
-	coverloader_prefetch_player(next, w, h);
+	int bh = layout_studio_now ? backdrop_studio_h : backdrop_h;
+
+	char next[512] = "";
+	if (!playlist_peek_auto(next, sizeof(next)) || strcmp(next, cover_shown_path) == 0) {
+		int count = playlist_count();
+		int cur = playlist_current_index();
+		if (count > 1 && cur >= 0) {
+			playlist_path_at((cur + 1) % count, next, sizeof(next));
+		}
+	}
+	if (next[0] && strcmp(next, cover_shown_path) != 0) {
+		coverloader_prefetch_player_pair(next, w, h, backdrop_w, bh);
+	}
+
+	int count = playlist_count();
+	int cur = playlist_current_index();
+	if (count > 1 && cur >= 0) {
+		char prev[512] = "";
+		if (playlist_path_at((cur - 1 + count) % count, prev, sizeof(prev)) && prev[0] &&
+			strcmp(prev, cover_shown_path) != 0 && strcmp(prev, next) != 0) {
+			coverloader_prefetch_player_pair(prev, w, h, backdrop_w, bh);
+		}
+	}
+}
+
+static void present_cover_images(bool has_cover, cover_image_t new_cover, cover_image_t new_backdrop,
+								 uint64_t known_id) {
+	if (has_cover) {
+		// What is now on screen, so the next track can be asked whether its
+		// artwork is this same picture. Usually known already; when it is not
+		// -- the first cover after the player opens, a station's icon -- the
+		// loader is asked, because working the id out reads the file and this
+		// is the interface thread.
+		cover_shown_id = known_id;
+		if (cover_shown_id == 0 && cover_shown_path[0]) {
+			cover_id_state = COVER_ID_MEASURE;
+			coverloader_request_player_id(cover_shown_path);
+			cover_poll_start();
+		}
+
+		current_cover = new_cover;
+		current_cover.dsc.data = current_cover.pixels; // struct moved, buffer didn't
+
+		lv_image_set_src(cover_img, &current_cover.dsc);
+		lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
+		lv_obj_center(cover_img);
+
+		cover_show(true);
+
+		if (new_backdrop.pixels) {
+			current_backdrop = new_backdrop;
+			current_backdrop.dsc.data = current_backdrop.pixels;
+			lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
+		}
+
+		// The dark backdrop is up: light chrome, in both themes.
+		set_over_cover(true);
+
+		// And the sleeve's own colour, which is what the alternative layout is
+		// drawn in: the one an album's page is painted in (cover_page_tone),
+		// so the record looks the same colour on both. Kept with the picture by
+		// the loader, so a cover seen before is not worked out again, and taken
+		// to full strength here for marks drawn over a dark backdrop.
+		uint32_t tone = 0;
+		int luma = 0;
+		bool light = false;
+		if (current_cover.has_tone) {
+			tone = current_cover.tone;
+		} else if (!cover_page_tone(&current_cover, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
+			tone = 0;
+		}
+		album_tone = tone ? cover_tone_stretched(tone) : 0;
+		paint_alt_tint();
+
+		// The words' background, ready before they are pulled in.
+		lyrics_bg_prepare();
+
+		lv_obj_invalidate(cover_panel);
+		lv_obj_invalidate(player_menu);
+	}
+	if (!has_cover) {
+		cover_shown_id = 0; // nothing to compare the next track against
+		lyrics_bg_forget(); // no picture, nothing to blur
+	}
+	bar_over_player_update();
+	if (lyrics_progress > 0) {
+		lyrics_look(true); // Studio's backdrop has arrived, or there is none
+	}
+	cover_incoming_id = 0;
+
+	// Studio draws both of these itself -- the sleeve smaller and the blurred
+	// copy across the whole screen -- so it is told here, where they land,
+	// rather than asked on a timer.
+	if (layout_studio_now) {
+		studio_refresh_cover();
+	}
+	// No artwork: the placeholder is already showing.
+
+	prefetch_next_cover();
 }
 
 // Throws away what is on screen and asks for the artwork of `filepath`. The
@@ -3327,7 +3421,65 @@ static void refresh_cover(const char *filepath) {
 	if (!cover_img)
 		return;
 
+	char prev_path[512];
+	snprintf(prev_path, sizeof(prev_path), "%s", cover_shown_path);
 	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
+
+	if (filepath && filepath[0]) {
+		int cw, ch;
+		cover_request_size(&cw, &ch);
+		int bh = layout_studio_now ? backdrop_studio_h : backdrop_h;
+		bool upright = layout_studio_now;
+		bool light = cover_get_backdrop_light();
+
+		cover_image_t new_cover, new_backdrop;
+		uint64_t new_id = 0;
+		bool found = false;
+		if (coverloader_take_prefetched_player(filepath, cw, ch, backdrop_w, bh, light, upright, &new_cover,
+											   &new_backdrop, &new_id, &found)) {
+			coverloader_cancel_player();
+			cover_request_outstanding = false;
+			cover_id_state = COVER_ID_IDLE;
+			cover_incoming_id = 0;
+
+			if (cover_release_cb) {
+				cover_release_cb();
+			}
+			lv_image_set_src(cover_img, NULL);
+			lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
+			lyrics_bg_forget();
+			if (layout_studio_now && studio_bg) {
+				lv_image_set_src(studio_bg, NULL);
+			}
+
+			if (current_cover.pixels && prev_path[0] && strcmp(prev_path, filepath) != 0) {
+				coverloader_stash_player(prev_path, cw, ch, backdrop_w,
+										 backdrop_is_studio ? backdrop_studio_h : backdrop_h, light,
+										 backdrop_is_studio, cover_shown_id, &current_cover, &current_backdrop);
+			} else {
+				cover_free(&current_cover);
+				cover_free(&current_backdrop);
+			}
+
+			backdrop_is_studio = upright;
+			cover_set_backdrop_upright(backdrop_is_studio);
+
+			if (!found) {
+				cover_show(false);
+				if (layout_studio_now) {
+					studio_refresh_cover();
+				}
+				set_over_cover(false);
+				album_tone = 0;
+				paint_alt_tint();
+				lv_obj_invalidate(cover_panel);
+				lv_obj_invalidate(player_menu);
+			}
+
+			present_cover_images(found, new_cover, new_backdrop, new_id);
+			return;
+		}
+	}
 
 	if (cover_shown_id != 0 && current_cover.pixels && filepath && filepath[0]) {
 		cover_id_state = COVER_ID_NEW_TRACK;
@@ -3389,79 +3541,7 @@ static void apply_cover_result(void) {
 		return; // still decoding; the placeholder stays up
 	}
 	cover_request_outstanding = false;
-
-	if (has_cover) {
-		// What is now on screen, so the next track can be asked whether its
-		// artwork is this same picture. Usually known already; when it is not
-		// -- the first cover after the player opens, a station's icon -- the
-		// loader is asked, because working the id out reads the file and this
-		// is the interface thread.
-		cover_shown_id = cover_incoming_id;
-		if (cover_shown_id == 0 && cover_shown_path[0]) {
-			cover_id_state = COVER_ID_MEASURE;
-			coverloader_request_player_id(cover_shown_path);
-			cover_poll_start();
-		}
-
-		current_cover = new_cover;
-		current_cover.dsc.data = current_cover.pixels; // struct moved, buffer didn't
-
-		lv_image_set_src(cover_img, &current_cover.dsc);
-		lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
-		lv_obj_center(cover_img);
-
-		cover_show(true);
-
-		if (new_backdrop.pixels) {
-			current_backdrop = new_backdrop;
-			current_backdrop.dsc.data = current_backdrop.pixels;
-			lv_obj_set_style_bg_image_src(player_menu, &current_backdrop.dsc, 0);
-		}
-
-		// The dark backdrop is up: light chrome, in both themes.
-		set_over_cover(true);
-
-		// And the sleeve's own colour, which is what the alternative layout is
-		// drawn in: the one an album's page is painted in (cover_page_tone),
-		// so the record looks the same colour on both. Kept with the picture by
-		// the loader, so a cover seen before is not worked out again, and taken
-		// to full strength here for marks drawn over a dark backdrop.
-		uint32_t tone = 0;
-		int luma = 0;
-		bool light = false;
-		if (current_cover.has_tone) {
-			tone = current_cover.tone;
-		} else if (!cover_page_tone(&current_cover, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
-			tone = 0;
-		}
-		album_tone = tone ? cover_tone_stretched(tone) : 0;
-		paint_alt_tint();
-
-		// The words' background, ready before they are pulled in.
-		lyrics_bg_prepare();
-
-		lv_obj_invalidate(cover_panel);
-		lv_obj_invalidate(player_menu);
-	}
-	if (!has_cover) {
-		cover_shown_id = 0; // nothing to compare the next track against
-		lyrics_bg_forget(); // no picture, nothing to blur
-	}
-	bar_over_player_update();
-	if (lyrics_progress > 0) {
-		lyrics_look(true); // Studio's backdrop has arrived, or there is none
-	}
-	cover_incoming_id = 0;
-
-	// Studio draws both of these itself -- the sleeve smaller and the blurred
-	// copy across the whole screen -- so it is told here, where they land,
-	// rather than asked on a timer.
-	if (layout_studio_now) {
-		studio_refresh_cover();
-	}
-	// No artwork: the placeholder is already showing.
-
-	prefetch_next_cover();
+	present_cover_images(has_cover, new_cover, new_backdrop, cover_incoming_id);
 }
 
 // Collects whatever the loader has answered, quickly, for as long as anything

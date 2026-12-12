@@ -1,0 +1,72 @@
+name: Build HiBy R1 FastCover Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'sonix-player/src/**'
+      - '.github/workflows/build-r1.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-r1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build and packer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git wget curl xz-utils bzip2 gzip patch \
+            texinfo automake libtool autoconf bison flex gawk \
+            libgmp-dev libmpfr-dev libmpc-dev pkg-config python3 \
+            p7zip-full squashfs-tools genisoimage rsync \
+            libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
+
+      - name: Fast host compile check
+        run: make -C sonix-player host -j$(nproc)
+
+      - name: Cache MIPS cross-toolchain and static target libs
+        uses: actions/cache@v4
+        with:
+          path: |
+            sonix-player/rockbox-toolchain
+            sonix-player/freetype-target
+            sonix-player/audio-target
+          key: mips-toolchain-v1-${{ hashFiles('sonix-player/Makefile', 'sonix-player/rockboxdev/**') }}
+
+      - name: Build target binary, launcher, and verify glibc ABI
+        run: |
+          chmod +x sonix-player/rockboxdev/rockboxdev.sh
+          make -C sonix-player target -j$(nproc)
+
+      - name: Download stock HiBy R1 V2.0 firmware
+        run: |
+          curl -fL "https://oss.hiby.com/HiBy%20R1/en-us/2.0/17918591029925z1p5n0e9d5j4r1m4n6.upt" -o sonix-packer/r1_original.upt
+          ACTUAL_SIZE=$(stat -c%s sonix-packer/r1_original.upt)
+          echo "Stock r1_original.upt size: $ACTUAL_SIZE"
+          test "$ACTUAL_SIZE" -eq 44255232
+
+      - name: Pack custom R1 firmware (r1.upt)
+        run: |
+          cp sonix-player/sonix_player sonix-packer/sonix_player
+          cp sonix-player/sonix_launch sonix-packer/sonix_launch
+          chmod +x sonix-packer/sonix_firmware_packer.sh
+          cd sonix-packer && ./sonix_firmware_packer.sh
+          ls -lh r1.upt
+          sha256sum r1.upt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonix-r1-fastcover
+          path: |
+            sonix-packer/r1.upt
+            sonix-player/sonix_player_debug
+          if-no-files-found: error

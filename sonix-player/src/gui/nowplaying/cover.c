@@ -22,16 +22,16 @@
 #include "src/system/image/stb_image_decl.h"
 #include "src/system/core/utils.h"
 
-// The backdrop is blurred at half resolution and stretched back up. Blurring
+// The backdrop is blurred at quarter resolution and stretched back up. Blurring
 // the small copy (rather than relying on the stretch alone) is what keeps it
 // smooth: a plain upscale of a heavily shrunk image shows the interpolation
 // facets as visible blocks.
-#define BACKDROP_SCALE_DIVISOR 2
+#define BACKDROP_SCALE_DIVISOR 4
 
-// Box blur radius, in pixels of the half-size image. Repeated passes of a box
+// Box blur radius, in pixels of the quarter-size image. Repeated passes of a box
 // blur approximate a gaussian closely enough that nothing looks boxy.
-#define BACKDROP_BLUR_RADIUS 9
-#define BACKDROP_BLUR_PASSES 3
+#define BACKDROP_BLUR_RADIUS 4
+#define BACKDROP_BLUR_PASSES 2
 
 // How far the backdrop is pushed towards black (dark theme) or white (light
 // theme) so the text on top of it stays readable. 100 = untouched.
@@ -42,7 +42,11 @@ static bool backdrop_upright;
 
 void cover_set_backdrop_light(bool light) { backdrop_light = light; }
 
+bool cover_get_backdrop_light(void) { return backdrop_light; }
+
 void cover_set_backdrop_upright(bool upright) { backdrop_upright = upright; }
+
+bool cover_get_backdrop_upright(void) { return backdrop_upright; }
 
 // ---------------------------------------------------------------------------
 // raw (decoded, RGB888) images

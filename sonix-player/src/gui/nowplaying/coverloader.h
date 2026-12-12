@@ -107,6 +107,29 @@ bool coverloader_take_player_id(uint64_t *id, bool *finished);
 // job, and a newer request replaces one not yet started.
 void coverloader_prefetch_player(const char *path, int cover_w, int cover_h);
 
+// Pre-decodes both the player's cover and its blurred backdrop into a small
+// in-RAM cache so switching to an adjacent track is a zero-latency pointer swap.
+void coverloader_prefetch_player_pair(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h);
+
+// Takes a pre-decoded (cover, backdrop) pair from the in-RAM cache if present
+// and matching the requested geometry and backdrop mode. Returns true on cache
+// hit (even when the track was verified to have no artwork, via *found_out).
+bool coverloader_take_prefetched_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h,
+										bool backdrop_light, bool backdrop_upright, cover_image_t *cover,
+										cover_image_t *backdrop, uint64_t *id_out, bool *found_out);
+
+// Stashes an outgoing on-screen (cover, backdrop) pair into the in-RAM cache
+// and takes ownership of its pixel buffers (zeroing the caller's structs).
+void coverloader_stash_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h,
+								  bool backdrop_light, bool backdrop_upright, uint64_t id, cover_image_t *cover,
+								  cover_image_t *backdrop);
+
+// Cancels any pending player cover or cover-id lookup job.
+void coverloader_cancel_player(void);
+
+// Frees all in-RAM cached player cover pairs.
+void coverloader_clear_ram_cache(void);
+
 // ---------------------------------------------------------------------------
 // The screensaver's photograph -- the full-screen picture and the blurred block
 // over its lower part.

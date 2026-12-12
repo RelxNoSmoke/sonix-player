@@ -185,6 +185,7 @@ void cover_free(cover_image_t *img);
 // a dark UI darkens the picture, a light one washes it out towards white.
 // Takes effect the next time a backdrop is built.
 void cover_set_backdrop_light(bool light);
+bool cover_get_backdrop_light(void);
 
 // Whether the blurred backdrop is built the right way up.
 //
@@ -193,6 +194,7 @@ void cover_set_backdrop_light(bool light);
 // has to face the same way the sleeve does. Takes effect the next time a
 // backdrop is built; the screensaver's bottom band is never flipped either way.
 void cover_set_backdrop_upright(bool upright);
+bool cover_get_backdrop_upright(void);
 
 // ---------------------------------------------------------------------------
 // Browser thumbnails

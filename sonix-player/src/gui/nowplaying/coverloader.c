@@ -78,6 +78,34 @@ static struct {
 	bool pending;
 } prefetch_job;
 
+#define RAM_CACHE_SLOTS 2
+#define PREFETCH_PAIR_SLOTS 2
+
+typedef struct {
+	bool valid;
+	char path[512];
+	int cover_w, cover_h;
+	int backdrop_w, backdrop_h;
+	bool backdrop_light;
+	bool backdrop_upright;
+	uint64_t id;
+	bool found;
+	cover_image_t cover;
+	cover_image_t backdrop;
+	uint32_t stamp;
+} ram_cache_entry_t;
+
+typedef struct {
+	char path[512];
+	int cover_w, cover_h;
+	int backdrop_w, backdrop_h;
+	bool pending;
+} prefetch_pair_job_t;
+
+static ram_cache_entry_t ram_cache[RAM_CACHE_SLOTS];
+static uint32_t ram_cache_clock;
+static prefetch_pair_job_t prefetch_pair_jobs[PREFETCH_PAIR_SLOTS];
+
 static dual_job_t player_job;
 static dual_job_t saver_job;
 
@@ -88,6 +116,94 @@ static pthread_cond_t id_wakeup = PTHREAD_COND_INITIALIZER;
 // itself, first of all its jobs.
 static bool id_on_worker;
 static bool started;
+
+static void ram_cache_free_slot(ram_cache_entry_t *e) {
+	if (e->valid) {
+		cover_free(&e->cover);
+		cover_free(&e->backdrop);
+	}
+	memset(e, 0, sizeof(*e));
+}
+
+static void ram_cache_clear_locked(void) {
+	for (int i = 0; i < RAM_CACHE_SLOTS; i++) {
+		ram_cache_free_slot(&ram_cache[i]);
+	}
+}
+
+static int ram_cache_find_locked(const char *path, int cw, int ch, int bw, int bh, bool light, bool upright) {
+	for (int i = 0; i < RAM_CACHE_SLOTS; i++) {
+		ram_cache_entry_t *e = &ram_cache[i];
+		if (e->valid && strcmp(e->path, path) == 0 && e->cover_w == cw && e->cover_h == ch &&
+			e->backdrop_w == bw && e->backdrop_h == bh && e->backdrop_light == light &&
+			e->backdrop_upright == upright) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static int ram_cache_pick_victim_locked(void) {
+	int victim = 0;
+	for (int i = 0; i < RAM_CACHE_SLOTS; i++) {
+		if (!ram_cache[i].valid) {
+			return i;
+		}
+		if (ram_cache[i].stamp < ram_cache[victim].stamp) {
+			victim = i;
+		}
+	}
+	return victim;
+}
+
+static void ram_cache_store_locked(const char *path, int cw, int ch, int bw, int bh, bool light, bool upright,
+								   uint64_t id, bool found, cover_image_t *cov, cover_image_t *bd) {
+	int slot = -1;
+	for (int i = 0; i < RAM_CACHE_SLOTS; i++) {
+		if (ram_cache[i].valid && strcmp(ram_cache[i].path, path) == 0) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0) {
+		slot = ram_cache_pick_victim_locked();
+	}
+	ram_cache_free_slot(&ram_cache[slot]);
+
+	ram_cache_entry_t *e = &ram_cache[slot];
+	e->valid = true;
+	snprintf(e->path, sizeof(e->path), "%s", path);
+	e->cover_w = cw;
+	e->cover_h = ch;
+	e->backdrop_w = bw;
+	e->backdrop_h = bh;
+	e->backdrop_light = light;
+	e->backdrop_upright = upright;
+	e->id = id;
+	e->found = found;
+	if (cov) {
+		e->cover = *cov;
+		if (e->cover.pixels) {
+			e->cover.dsc.data = e->cover.pixels;
+		}
+	}
+	if (bd) {
+		e->backdrop = *bd;
+		if (e->backdrop.pixels) {
+			e->backdrop.dsc.data = e->backdrop.pixels;
+		}
+	}
+	e->stamp = ++ram_cache_clock;
+}
+
+static int next_prefetch_pair_locked(void) {
+	for (int i = 0; i < PREFETCH_PAIR_SLOTS; i++) {
+		if (prefetch_pair_jobs[i].pending) {
+			return i;
+		}
+	}
+	return -1;
+}
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
 static int next_pending(void) {
@@ -189,13 +305,21 @@ static void *worker(void *arg) {
 		// lost, and after two seconds without progress the link is taken for
 		// gone. A picture for a screen nobody can see is not worth that, so with
 		// the screen off the thread goes back to the bottom of the pile.
-		thread_set_background_level(power_screen_is_on());
+		bool screen_on = power_screen_is_on();
+		thread_set_background_level(screen_on);
 
 		pthread_mutex_lock(&lock);
 
+		if (!screen_on) {
+			ram_cache_clear_locked();
+			for (int i = 0; i < PREFETCH_PAIR_SLOTS; i++) {
+				prefetch_pair_jobs[i].pending = false;
+			}
+		}
+
 		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
 			   !(player_job.pending && !player_job.running) && !(saver_job.pending && !saver_job.running) &&
-			   !prefetch_job.pending) {
+			   !prefetch_job.pending && next_prefetch_pair_locked() < 0) {
 			pthread_cond_wait(&wakeup, &lock);
 		}
 
@@ -229,6 +353,37 @@ static void *worker(void *arg) {
 			prefetch_job.pending = false;
 			pthread_mutex_unlock(&lock);
 			cover_prefetch_player(path, w, h);
+			continue;
+		}
+		int ppi = (index < 0) ? next_prefetch_pair_locked() : -1;
+		if (ppi >= 0) {
+			char path[sizeof(prefetch_pair_jobs[ppi].path)];
+			memcpy(path, prefetch_pair_jobs[ppi].path, sizeof(path));
+			int cw = prefetch_pair_jobs[ppi].cover_w, ch = prefetch_pair_jobs[ppi].cover_h;
+			int bw = prefetch_pair_jobs[ppi].backdrop_w, bh = prefetch_pair_jobs[ppi].backdrop_h;
+			prefetch_pair_jobs[ppi].pending = false;
+			bool light = cover_get_backdrop_light();
+			bool upright = cover_get_backdrop_upright();
+
+			if (!power_screen_is_on() || ram_cache_find_locked(path, cw, ch, bw, bh, light, upright) >= 0) {
+				pthread_mutex_unlock(&lock);
+				continue;
+			}
+			pthread_mutex_unlock(&lock);
+
+			cover_image_t cov, bd;
+			bool found = cover_load_player_images(path, cw, ch, &cov, bw, bh, &bd);
+			uint64_t id = found ? cover_source_id(path) : 0;
+
+			pthread_mutex_lock(&lock);
+			if (power_screen_is_on() && light == cover_get_backdrop_light() &&
+				upright == cover_get_backdrop_upright()) {
+				ram_cache_store_locked(path, cw, ch, bw, bh, light, upright, id, found, &cov, &bd);
+			} else {
+				cover_free(&cov);
+				cover_free(&bd);
+			}
+			pthread_mutex_unlock(&lock);
 			continue;
 		}
 		if (index < 0) {
@@ -563,6 +718,109 @@ void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
 	prefetch_job.h = cover_h;
 	prefetch_job.pending = true;
 	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_prefetch_player_pair(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h) {
+	if (!path || !path[0] || cover_w <= 0 || cover_h <= 0 || !power_screen_is_on()) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	bool light = cover_get_backdrop_light();
+	bool upright = cover_get_backdrop_upright();
+	if (ram_cache_find_locked(path, cover_w, cover_h, backdrop_w, backdrop_h, light, upright) >= 0) {
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+	int idle = -1;
+	for (int i = 0; i < PREFETCH_PAIR_SLOTS; i++) {
+		if (prefetch_pair_jobs[i].pending) {
+			if (strcmp(prefetch_pair_jobs[i].path, path) == 0 && prefetch_pair_jobs[i].cover_w == cover_w &&
+				prefetch_pair_jobs[i].cover_h == cover_h && prefetch_pair_jobs[i].backdrop_w == backdrop_w &&
+				prefetch_pair_jobs[i].backdrop_h == backdrop_h) {
+				pthread_mutex_unlock(&lock);
+				return;
+			}
+		} else if (idle < 0) {
+			idle = i;
+		}
+	}
+	int target = idle >= 0 ? idle : (PREFETCH_PAIR_SLOTS - 1);
+	snprintf(prefetch_pair_jobs[target].path, sizeof(prefetch_pair_jobs[target].path), "%s", path);
+	prefetch_pair_jobs[target].cover_w = cover_w;
+	prefetch_pair_jobs[target].cover_h = cover_h;
+	prefetch_pair_jobs[target].backdrop_w = backdrop_w;
+	prefetch_pair_jobs[target].backdrop_h = backdrop_h;
+	prefetch_pair_jobs[target].pending = true;
+	pthread_cond_signal(&wakeup);
+	pthread_mutex_unlock(&lock);
+}
+
+bool coverloader_take_prefetched_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h,
+										bool backdrop_light, bool backdrop_upright, cover_image_t *cover,
+										cover_image_t *backdrop, uint64_t *id_out, bool *found_out) {
+	if (!path || !path[0] || !cover || !backdrop) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	int idx = ram_cache_find_locked(path, cover_w, cover_h, backdrop_w, backdrop_h, backdrop_light, backdrop_upright);
+	if (idx < 0) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+	ram_cache_entry_t *e = &ram_cache[idx];
+	*cover = e->cover;
+	if (cover->pixels) {
+		cover->dsc.data = cover->pixels;
+	}
+	*backdrop = e->backdrop;
+	if (backdrop->pixels) {
+		backdrop->dsc.data = backdrop->pixels;
+	}
+	if (id_out) {
+		*id_out = e->id;
+	}
+	if (found_out) {
+		*found_out = e->found;
+	}
+	memset(e, 0, sizeof(*e));
+	pthread_mutex_unlock(&lock);
+	return true;
+}
+
+void coverloader_stash_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h,
+								  bool backdrop_light, bool backdrop_upright, uint64_t id, cover_image_t *cover,
+								  cover_image_t *backdrop) {
+	if (!power_screen_is_on() || !path || !path[0] || !cover || !cover->pixels || cover_w <= 0 || cover_h <= 0) {
+		if (cover)
+			cover_free(cover);
+		if (backdrop)
+			cover_free(backdrop);
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	ram_cache_store_locked(path, cover_w, cover_h, backdrop_w, backdrop_h, backdrop_light, backdrop_upright, id, true,
+						   cover, backdrop);
+	memset(cover, 0, sizeof(*cover));
+	if (backdrop) {
+		memset(backdrop, 0, sizeof(*backdrop));
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_cancel_player(void) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&player_job);
+	player_id_job.generation++;
+	player_id_job.pending = false;
+	player_id_job.done = false;
+	player_id_job.id = 0;
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_clear_ram_cache(void) {
+	pthread_mutex_lock(&lock);
+	ram_cache_clear_locked();
 	pthread_mutex_unlock(&lock);
 }
 
