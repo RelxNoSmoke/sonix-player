@@ -6,6 +6,7 @@
 #include "lvgl/lvgl.h"
 
 #include "src/gui/settings/appearance.h"
+#include "src/gui/settings/applock.h"
 #include "src/gui/settings/ccsettings.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/settings/devoptions.h"
@@ -34,6 +35,14 @@ lv_obj_t *settings_screen;
 static void clock_clicked_cb(lv_event_t *e) {
 	(void)e;
 	timeset_show();
+}
+
+static void applock_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	applock_open_settings();
 }
 
 // In-line remote keys on the headphone cable: play/pause and the two skips.
@@ -556,6 +565,9 @@ void settings_init(gui_config_t *cfg) {
 
 	settingsrow_heading(container, "settings_section_device");
 	settingsrow_add(container, "date_and_time", NULL, clock_clicked_cb, NULL);
+	lv_obj_t *applock_val = NULL;
+	settingsrow_add(container, "applock", &applock_val, applock_clicked_cb, NULL);
+	applock_bind_settings_row(applock_val);
 	settingsrow_add(container, "power", NULL, switch_screen_cb, powersettings_screen);
 	settingsrow_add(container, "system", NULL, switch_screen_cb, systempage_screen);
 	// Hidden until the build number in System > Info is tapped five times.

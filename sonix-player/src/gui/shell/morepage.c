@@ -8,6 +8,7 @@
 #include "src/gui/flappybird/flappybird.h"
 #include "src/gui/library/filespage.h"
 #include "src/gui/gearboy/gearboypage.h"
+#include "src/gui/settings/applock.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/settingsrow.h"
@@ -19,6 +20,17 @@
 lv_obj_t *morepage_screen;
 static lv_obj_t *more_grid;
 
+static void open_dictionary(void) { applock_open_screen(APPLOCK_DICTIONARY, "dictionary", dictpage_screen); }
+static void open_calculator(void) { applock_open_screen(APPLOCK_CALCULATOR, "calculator", calculator_screen); }
+static void open_gallery(void) { applock_open_screen(APPLOCK_GALLERY, "gallery", gallerypage_screen); }
+#if GB_CORE
+static void open_gearboy(void) { applock_open_screen(APPLOCK_GAMES, "gearboy", gearboypage_screen); }
+#endif
+static void open_books(void) { applock_open_action(APPLOCK_BOOKS, "books", ebookpage_open); }
+static void open_files(void) { applock_open_action(APPLOCK_FILES, "file_explorer", filespage_open); }
+static void open_flappybird(void) { applock_open_action(APPLOCK_GAMES, "flappy_bird", flappybird_open); }
+static void open_metronome(void) { applock_open_screen(APPLOCK_METRONOME, "metronome", metronomepage_screen); }
+
 static void screen_loaded_cb(lv_event_t *e) {
 	(void)e;
 	gridpage_hint_scroll(more_grid);
@@ -26,26 +38,26 @@ static void screen_loaded_cb(lv_event_t *e) {
 
 void morepage_init(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
-		{"dictionary", &icon_menu_dictionary, &dictpage_screen, NULL},
-		{"calculator", &icon_menu_calculator, &calculator_screen, NULL},
-		{"gallery", &icon_menu_gallery, &gallerypage_screen, NULL},
+		{"dictionary", &icon_menu_dictionary, NULL, open_dictionary},
+		{"calculator", &icon_menu_calculator, NULL, open_calculator},
+		{"gallery", &icon_menu_gallery, NULL, open_gallery},
 		{"dac", &icon_menu_dac, &dacpage_screen, NULL},
 #if GB_CORE
 		// The Game Boy emulator. Present only when the binary was built with
 		// GB=1 (see the Makefile).
-		{"gearboy", &icon_menu_gearboy, &gearboypage_screen, NULL},
+		{"gearboy", &icon_menu_gearboy, NULL, open_gearboy},
 #endif
 		// An action rather than a screen: the shelf reads the Ebook folder again
 		// every time it is opened, so a book copied onto the card turns up
 		// without a restart.
-		{"books", &icon_menu_books, NULL, ebookpage_open},
+		{"books", &icon_menu_books, NULL, open_books},
 		// An action for the same reason the shelf is one: the listing is read
 		// when the page is entered, so a card that changed under the player
 		// shows what is on it now.
-		{"file_explorer", &icon_menu_file_explorer, NULL, filespage_open},
+		{"file_explorer", &icon_menu_file_explorer, NULL, open_files},
 		// An action: the artwork is read from the resource tree on the way in.
-		{"flappy_bird", &icon_menu_flappy_bird, NULL, flappybird_open},
-		{"metronome", &icon_menu_metronome, &metronomepage_screen, NULL},
+		{"flappy_bird", &icon_menu_flappy_bird, NULL, open_flappybird},
+		{"metronome", &icon_menu_metronome, NULL, open_metronome},
 	};
 
 	// Two columns by three rows, like the Music and Wireless pages, so a tile
