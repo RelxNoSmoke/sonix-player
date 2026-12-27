@@ -2,6 +2,7 @@
 #define LYRICS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // The words of a track, for the player's lyrics view.
@@ -20,13 +21,18 @@
 typedef struct {
 	int32_t ms;		  // when the line is sung, -1 when the lyrics are not timed
 	const char *text; // may be empty: a pause between verses
+	const char *roma; // optional Romaji reading from "<name>.roma.lrc", or NULL
 } lyrics_line_t;
 
 typedef struct {
 	lyrics_line_t *lines;
 	int count;
 	bool synced;
-	char *arena; // the text every line points into
+	bool is_japanese;
+	bool has_roma;
+	int32_t offset;	  // [offset:] from the main LRC, kept to align .roma.lrc
+	char *arena;	  // the text every line points into
+	char *roma_arena; // optional text arena for .roma.lrc lines
 } lyrics_t;
 
 // Reads the lyrics of `path`. `title` is the track's title, for the files
@@ -39,5 +45,15 @@ void lyrics_free(lyrics_t *lyrics);
 // The line being sung at `ms` into the track: the last one whose time has
 // come. -1 before the first line, and for untimed lyrics.
 int lyrics_line_at(const lyrics_t *lyrics, int32_t ms);
+
+// Splits a bilingual Japanese line like "目に映ったその一本線には 映入眼帘的那一条线"
+// into its source part (`src_out`) and Chinese translation (`zh_out`).
+// If no clean boundary is found, `src_out` gets the full line and `zh_out` is "".
+void lyrics_split_bilingual(const char *line, char *src_out, size_t src_cap, char *zh_out, size_t zh_cap);
+
+// Lightweight built-in fallback: converts Japanese hiragana/katakana (including
+// digraphs, small tsu gemination, long-vowel mark, and combining dakuten) to
+// Hepburn romaji. Returns true if at least one kana was converted.
+bool lyrics_fallback_romaji(const char *jp_text, char *out, size_t cap);
 
 #endif /* LYRICS_H */
