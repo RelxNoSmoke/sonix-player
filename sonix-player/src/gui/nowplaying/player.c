@@ -1365,9 +1365,9 @@ static lv_obj_t *lyrics_head_title;
 static lv_obj_t *lyrics_head_artist;
 static void artist_clicked_cb(lv_event_t *e);
 enum {
-	LYRICS_ROMA_OFF = 0,
-	LYRICS_ROMA_ZH  = 1, // 仅中文 + 罗马音
-	LYRICS_ROMA_ALL = 2, // 日文 + 罗马音 + 中文
+	LYRICS_ROMA_OFF   = 0,
+	LYRICS_ROMA_KANJI = 1, // 仅汉字显示罗马音
+	LYRICS_ROMA_ALL   = 2, // 全部显示罗马音
 	LYRICS_ROMA_MODE_COUNT,
 };
 static int lyrics_roma_mode;
@@ -1375,6 +1375,9 @@ static lv_obj_t *lyrics_roma_btn;
 static lv_obj_t *lyrics_roma_badge;
 static lv_obj_t *lyrics_roma_label;
 static bool lyrics_roma_full; // tracks whether the lyrics page is currently fully open
+static lv_timer_t *lyrics_roma_save_timer;
+static bool lyrics_dirty; // deferred rebuild when track/layout/mode changed while hidden
+static int lyrics_view_w; // usable inner width of lyrics_view (view_w - 2*pad_hor)
 static const lv_image_dsc_t *lyrics_backdrop(void);
 #define LYRICS_FIND_BTN 56
 static cover_image_t lyrics_screen_pic; // the blurred sleeve at the shape of the screen
@@ -1467,8 +1470,8 @@ static void lyrics_roma_btn_paint(void) {
 	lv_obj_set_pos(lyrics_roma_btn, STUDIO_MARGIN + 56, back_btn_centre_y() - LYRICS_FIND_BTN / 2);
 
 	const char *cap = "\xe3\x81\x82"; // あ (off)
-	if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
-		cap = "\xe9\x9f\xb3"; // 音 (仅中文+罗马音)
+	if (lyrics_roma_mode == LYRICS_ROMA_KANJI) {
+		cap = "\xe6\xb1\x89"; // 汉 (仅汉字显示罗马音)
 	} else if (lyrics_roma_mode == LYRICS_ROMA_ALL) {
 		cap = "\xe5\x85\xa8"; // 全 (全部显示)
 	}
@@ -1491,36 +1494,386 @@ static void lyrics_roma_btn_paint(void) {
 	lv_obj_move_foreground(lyrics_roma_btn);
 }
 
-// Helper to create a non-interactive bubbling label inside a structured lyric row.
-static lv_obj_t *lyrics_make_sublabel(lv_obj_t *parent, const char *text, const lv_font_t *font,
-									  uint8_t opa_tag, bool wrap) {
-	lv_obj_t *lbl = lv_label_create(parent);
-	lv_label_set_text(lbl, text);
-	if (wrap) {
-		lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
-		lv_obj_set_width(lbl, lv_pct(100));
-		lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-	}
-	lv_obj_set_style_text_font(lbl, font, 0);
-	lv_obj_set_style_text_opa(lbl, opa_tag, 0);
-	lv_obj_set_user_data(lbl, (void *)(uintptr_t)opa_tag);
-	lv_obj_set_clickable(lbl, false);
-	lv_obj_set_event_bubble(lbl, true);
-	return lbl;
+// Checks whether a UTF-8 token contains a CJK Kanji / iteration mark.
+static bool lyr_is_kanji_cp(uint32_t cp) {
+	return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+		   cp == 0x3005 || cp == 0x3006;
 }
+
+static bool lyr_utf8_has_kanji(const char *s) {
+	if (!s) {
+		return false;
+	}
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		uint32_t cp = 0;
+		if (*p < 0x80) {
+			cp = *p++;
+		} else if ((*p & 0xE0) == 0xC0 && p[1]) {
+			cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+			p += 2;
+		} else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
+			cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+			p += 3;
+		} else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+			cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) |
+				 (p[3] & 0x3F);
+			p += 4;
+		} else {
+			p++;
+		}
+		if (lyr_is_kanji_cp(cp)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Fast single-object Ruby line renderer: 1 LVGL object per lyric line instead of
+// dozens of nested flex-wrap containers/labels. Precomputes wrapped draw items
+// once per (width, mode) and draws only the visible lines in LV_EVENT_DRAW_MAIN.
+enum {
+	LYR_ITEM_JP         = 0, // single-line JP token (font_ui_22)
+	LYR_ITEM_ROMA       = 1, // single-line Romaji ruby (font_ui_14)
+	LYR_ITEM_ZH         = 2, // wrapped Chinese translation (font_ui_18)
+	LYR_ITEM_PLAIN_JP   = 3, // wrapped fallback JP / plain line (font_ui_22)
+	LYR_ITEM_PLAIN_ROMA = 4, // wrapped fallback Romaji line (font_ui_14)
+};
+
+typedef struct {
+	int16_t x;
+	int16_t y;
+	int16_t w;
+	int16_t h;
+	uint8_t kind;
+	const char *text; // points into dl->arena or dl->ruby (immutable for object lifetime)
+} lyrics_draw_item_t;
+
+typedef struct {
+	int index;
+	int height;
+	int width;
+	int mode;
+	char *arena;
+	lyrics_ruby_t *ruby;
+	int ruby_count;
+	const char *plain_src;
+	const char *plain_roma;
+	const char *zh;
+	lyrics_draw_item_t *items;
+	int item_count;
+	int item_cap;
+} lyrics_draw_line_t;
+
+static void lyrics_draw_item_push(lyrics_draw_line_t *dl, int16_t x, int16_t y, int16_t w, int16_t h, uint8_t kind,
+								  const char *text) {
+	if (dl->item_count >= dl->item_cap) {
+		int new_cap = dl->item_cap ? dl->item_cap * 2 : 16;
+		lyrics_draw_item_t *n = realloc(dl->items, (size_t)new_cap * sizeof(*n));
+		if (!n) {
+			return;
+		}
+		dl->items = n;
+		dl->item_cap = new_cap;
+	}
+	lyrics_draw_item_t *it = &dl->items[dl->item_count++];
+	it->x = x;
+	it->y = y;
+	it->w = w;
+	it->h = h;
+	it->kind = kind;
+	it->text = text;
+}
+
+static void lyrics_draw_line_delete_cb(lv_event_t *e) {
+	lyrics_draw_line_t *dl = lv_event_get_user_data(e);
+	if (!dl) {
+		return;
+	}
+	free(dl->arena);
+	free(dl->ruby);
+	free(dl->items);
+	free(dl);
+}
+
+static void lyrics_draw_line_cb(lv_event_t *e) {
+	lv_obj_t *obj = lv_event_get_current_target(e);
+	lyrics_draw_line_t *dl = lv_event_get_user_data(e);
+	lv_layer_t *layer = lv_event_get_layer(e);
+	if (!dl || !layer || dl->item_count == 0) {
+		return;
+	}
+	lv_area_t area;
+	lv_obj_get_coords(obj, &area);
+	bool lit = (dl->index == lyrics_lit);
+	lv_color_t ink = lit ? chrome_accent() : (lyrics_backdrop() ? lv_color_white() : theme()->text_primary);
+
+	lv_opa_t jp_opa, zh_opa, roma_opa;
+	if (!lyrics_cur.synced) {
+		jp_opa = LV_OPA_COVER;
+		zh_opa = LV_OPA_80;
+		roma_opa = LV_OPA_70;
+	} else if (lit) {
+		jp_opa = LV_OPA_COVER;
+		zh_opa = LV_OPA_80;
+		roma_opa = LV_OPA_70;
+	} else {
+		jp_opa = LYRICS_DIM_OPA;
+		zh_opa = (lv_opa_t)(LYRICS_DIM_OPA * 5 / 6);
+		roma_opa = (lv_opa_t)(LYRICS_DIM_OPA * 3 / 4);
+	}
+
+	lv_draw_label_dsc_t dsc;
+	for (int i = 0; i < dl->item_count; i++) {
+		const lyrics_draw_item_t *it = &dl->items[i];
+		lv_draw_label_dsc_init(&dsc);
+		dsc.text = it->text;
+		dsc.text_local = 0;
+		dsc.color = ink;
+		dsc.flag = LV_TEXT_FLAG_NONE;
+		lv_area_t coords;
+		switch (it->kind) {
+		case LYR_ITEM_ROMA:
+			dsc.font = &font_ui_14;
+			dsc.opa = roma_opa;
+			dsc.align = LV_TEXT_ALIGN_LEFT;
+			coords.x1 = area.x1 + it->x;
+			coords.y1 = area.y1 + it->y;
+			coords.x2 = coords.x1 + it->w + 4;
+			coords.y2 = coords.y1 + it->h;
+			break;
+		case LYR_ITEM_JP:
+			dsc.font = &font_ui_22;
+			dsc.opa = jp_opa;
+			dsc.align = LV_TEXT_ALIGN_LEFT;
+			coords.x1 = area.x1 + it->x;
+			coords.y1 = area.y1 + it->y;
+			coords.x2 = coords.x1 + it->w + 4;
+			coords.y2 = coords.y1 + it->h;
+			break;
+		case LYR_ITEM_PLAIN_ROMA:
+			dsc.font = &font_ui_14;
+			dsc.opa = roma_opa;
+			dsc.align = LV_TEXT_ALIGN_CENTER;
+			dsc.line_space = 1;
+			coords.x1 = area.x1;
+			coords.y1 = area.y1 + it->y;
+			coords.x2 = area.x2;
+			coords.y2 = coords.y1 + it->h;
+			break;
+		case LYR_ITEM_ZH:
+			dsc.font = &font_ui_18;
+			dsc.opa = zh_opa;
+			dsc.align = LV_TEXT_ALIGN_CENTER;
+			dsc.line_space = 2;
+			coords.x1 = area.x1;
+			coords.y1 = area.y1 + it->y;
+			coords.x2 = area.x2;
+			coords.y2 = coords.y1 + it->h;
+			break;
+		default: // LYR_ITEM_PLAIN_JP
+			dsc.font = &font_ui_22;
+			dsc.opa = jp_opa;
+			dsc.align = LV_TEXT_ALIGN_CENTER;
+			dsc.line_space = 2;
+			coords.x1 = area.x1;
+			coords.y1 = area.y1 + it->y;
+			coords.x2 = area.x2;
+			coords.y2 = coords.y1 + it->h;
+			break;
+		}
+		lv_draw_label(layer, &dsc, &coords);
+	}
+}
+
+// Lays out a cached lyrics_draw_line_t for `avail_w` and `mode`.
+static void lyrics_draw_line_layout(lyrics_draw_line_t *dl, int avail_w, int mode) {
+	if (avail_w < 80) {
+		avail_w = 280;
+	}
+	dl->item_count = 0;
+	dl->width = avail_w;
+	dl->mode = mode;
+
+	int jp_lh = lv_font_get_line_height(&font_ui_22);
+	int roma_lh = lv_font_get_line_height(&font_ui_14);
+	int y = 0;
+
+	if (dl->ruby_count > 0) {
+		int16_t jp_ws[LYRICS_RUBY_MAX];
+		int16_t rm_ws[LYRICS_RUBY_MAX];
+		uint8_t show_rm[LYRICS_RUBY_MAX];
+		int n = dl->ruby_count;
+		if (n > LYRICS_RUBY_MAX) {
+			n = LYRICS_RUBY_MAX;
+		}
+
+		for (int t = 0; t < n; t++) {
+			lv_point_t sz;
+			lv_text_get_size(&sz, dl->ruby[t].text, &font_ui_22, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+			jp_ws[t] = (int16_t)sz.x;
+			bool want = dl->ruby[t].roma[0] != '\0' && (mode == LYRICS_ROMA_ALL || lyr_utf8_has_kanji(dl->ruby[t].text));
+			show_rm[t] = want ? 1 : 0;
+			if (want) {
+				lv_text_get_size(&sz, dl->ruby[t].roma, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+				rm_ws[t] = (int16_t)sz.x;
+			} else {
+				rm_ws[t] = 0;
+			}
+		}
+
+		int row_start = 0;
+		while (row_start < n) {
+			int row_end = row_start;
+			int row_w = 0;
+			bool row_has_roma = false;
+
+			while (row_end < n) {
+				int cell_w = jp_ws[row_end];
+				if (show_rm[row_end] && rm_ws[row_end] + 2 > cell_w) {
+					cell_w = rm_ws[row_end] + 2;
+				}
+				int gap = 0;
+				if (row_end > row_start) {
+					if (mode == LYRICS_ROMA_ALL) {
+						gap = (show_rm[row_end - 1] || show_rm[row_end]) ? 4 : 1;
+					} else {
+						gap = (show_rm[row_end - 1] || show_rm[row_end]) ? 3 : 0;
+					}
+				}
+				if (row_end > row_start && row_w + gap + cell_w > avail_w) {
+					break;
+				}
+				row_w += gap + cell_w;
+				if (show_rm[row_end]) {
+					row_has_roma = true;
+				}
+				row_end++;
+			}
+
+			int row_top = y;
+			int jp_y = row_top + (row_has_roma ? roma_lh : 0);
+			int cx = (avail_w - row_w) / 2;
+			if (cx < 0) {
+				cx = 0;
+			}
+			for (int t = row_start; t < row_end; t++) {
+				int cell_w = jp_ws[t];
+				if (show_rm[t] && rm_ws[t] + 2 > cell_w) {
+					cell_w = rm_ws[t] + 2;
+				}
+				if (t > row_start) {
+					if (mode == LYRICS_ROMA_ALL) {
+						cx += (show_rm[t - 1] || show_rm[t]) ? 4 : 1;
+					} else {
+						cx += (show_rm[t - 1] || show_rm[t]) ? 3 : 0;
+					}
+				}
+				if (show_rm[t]) {
+					int rx = cx + (cell_w - rm_ws[t]) / 2;
+					lyrics_draw_item_push(dl, (int16_t)rx, (int16_t)row_top, rm_ws[t], (int16_t)roma_lh, LYR_ITEM_ROMA,
+										  dl->ruby[t].roma);
+				}
+				int jx = cx + (cell_w - jp_ws[t]) / 2;
+				lyrics_draw_item_push(dl, (int16_t)jx, (int16_t)jp_y, jp_ws[t], (int16_t)jp_lh, LYR_ITEM_JP,
+									  dl->ruby[t].text);
+				cx += cell_w;
+			}
+			y = jp_y + jp_lh + 3;
+			row_start = row_end;
+		}
+		if (y > 0) {
+			y -= 3;
+		}
+	} else {
+		bool show_plain_roma = dl->plain_roma && dl->plain_roma[0] &&
+							   (mode == LYRICS_ROMA_ALL || lyr_utf8_has_kanji(dl->plain_src));
+		if (show_plain_roma) {
+			lv_point_t sz;
+			lv_text_get_size(&sz, dl->plain_roma, &font_ui_14, 0, 1, avail_w, LV_TEXT_FLAG_NONE);
+			lyrics_draw_item_push(dl, 0, (int16_t)y, (int16_t)avail_w, (int16_t)sz.y, LYR_ITEM_PLAIN_ROMA,
+								  dl->plain_roma);
+			y += sz.y + 1;
+		}
+		if (dl->plain_src && dl->plain_src[0]) {
+			lv_point_t sz;
+			lv_text_get_size(&sz, dl->plain_src, &font_ui_22, 0, 2, avail_w, LV_TEXT_FLAG_NONE);
+			lyrics_draw_item_push(dl, 0, (int16_t)y, (int16_t)avail_w, (int16_t)sz.y, LYR_ITEM_PLAIN_JP,
+								  dl->plain_src);
+			y += sz.y;
+		}
+	}
+
+	if (dl->zh && dl->zh[0]) {
+		y += 4;
+		lv_point_t sz;
+		lv_text_get_size(&sz, dl->zh, &font_ui_18, 0, 2, avail_w, LV_TEXT_FLAG_NONE);
+		lyrics_draw_item_push(dl, 0, (int16_t)y, (int16_t)avail_w, (int16_t)sz.y, LYR_ITEM_ZH, dl->zh);
+		y += sz.y;
+	}
+
+	dl->height = y > 0 ? y : jp_lh;
+}
+
+static bool lyrics_on_screen(void);
 
 // The column's scroll position, for its step animation.
 static void lyrics_scroll_exec(void *obj, int32_t y) { lv_obj_scroll_to_y(obj, y, LV_ANIM_OFF); }
 
+// Fast in-place relayout when switching between KANJI and ALL modes without
+// recreating a single LVGL widget. Returns true if handled in place.
+static bool lyrics_relayout_ruby_in_place(void) {
+	if (!lyrics_view || !lyrics_loaded || !lyrics_cur.is_japanese || lyrics_roma_mode == LYRICS_ROMA_OFF) {
+		return false;
+	}
+	uint32_t count = lv_obj_get_child_count(lyrics_view);
+	if ((int)count != lyrics_cur.count || count == 0) {
+		return false;
+	}
+	// Verify children are custom-drawn Ruby line objects (blank pause lines are empty lv_labels).
+	bool seen_ruby = false;
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(lyrics_view, i);
+		if (lv_obj_check_type(child, &lv_label_class)) {
+			const char *raw = lyrics_cur.lines[i].text;
+			if (raw && raw[0]) {
+				return false; // came from OFF mode: full labels, rebuild once
+			}
+			continue;
+		}
+		if (!lv_obj_get_user_data(child)) {
+			return false;
+		}
+		seen_ruby = true;
+	}
+	if (!seen_ruby) {
+		return false;
+	}
+	int avail_w = lyrics_view_w > 0 ? lyrics_view_w : 280;
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(lyrics_view, i);
+		if (lv_obj_check_type(child, &lv_label_class)) {
+			continue;
+		}
+		lyrics_draw_line_t *dl = lv_obj_get_user_data(child);
+		lyrics_draw_line_layout(dl, avail_w, lyrics_roma_mode);
+		lv_obj_set_height(child, dl->height);
+		lv_obj_invalidate(child);
+	}
+	lyrics_centred = false;
+	lyrics_roma_btn_paint();
+	return true;
+}
+
 // The column's lines, one child object each, from lyrics_cur.
 // - OFF: single native label (font_ui_26)
-// - ZH : 2-line column (Romaji font_ui_18 softer + Chinese font_ui_24 crisp)
-// - ALL: wrapping Ruby token row (Romaji font_ui_14 centered directly above each JP token
-//        font_ui_22) + Chinese translation (font_ui_18) centered below.
+// - KANJI: 1 custom-drawn object per line (Romaji only above Kanji tokens + ZH below)
+// - ALL: 1 custom-drawn object per line (Romaji above all JP tokens + ZH below)
 static void lyrics_fill(void) {
 	if (!lyrics_view) {
 		return;
 	}
+	lyrics_dirty = false;
 	lv_obj_clean(lyrics_view);
 	lyrics_pad();
 	lyrics_lit = -1;
@@ -1542,10 +1895,9 @@ static void lyrics_fill(void) {
 	lyrics_note_show(NULL);
 
 	bool roma_on = lyrics_cur.is_japanese && lyrics_roma_mode != LYRICS_ROMA_OFF;
-
-	for (int i = 0; i < lyrics_cur.count; i++) {
-		const char *raw = lyrics_cur.lines[i].text;
-		if (!roma_on || !raw || !raw[0]) {
+	if (!roma_on) {
+		for (int i = 0; i < lyrics_cur.count; i++) {
+			const char *raw = lyrics_cur.lines[i].text;
 			lv_obj_t *line = lv_label_create(lyrics_view);
 			lv_label_set_text(line, raw && raw[0] ? raw : " ");
 			lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
@@ -1555,104 +1907,94 @@ static void lyrics_fill(void) {
 			lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
 			lv_obj_set_event_bubble(line, true);
 			lv_obj_set_clickable(line, false);
+		}
+		lyrics_roma_btn_paint();
+		return;
+	}
+
+	int avail_w = lyrics_view_w > 0 ? lyrics_view_w : 280;
+	lyrics_ruby_t *tmp_ruby = malloc(LYRICS_RUBY_MAX * sizeof(*tmp_ruby));
+
+	for (int i = 0; i < lyrics_cur.count; i++) {
+		const char *raw = lyrics_cur.lines[i].text;
+		if (!raw || !raw[0]) {
+			lv_obj_t *line = lv_label_create(lyrics_view);
+			lv_label_set_text(line, " ");
+			lv_obj_set_width(line, lv_pct(100));
+			lv_obj_set_style_text_font(line, &font_ui_22, 0);
+			lv_obj_set_event_bubble(line, true);
+			lv_obj_set_clickable(line, false);
 			continue;
 		}
 
 		char src[512], zh[512], plain_roma[512];
 		lyrics_split_bilingual(raw, src, sizeof(src), zh, sizeof(zh));
 		const char *raw_roma = lyrics_cur.lines[i].roma;
-		lyrics_ruby_t ruby[LYRICS_RUBY_MAX];
-		int ruby_count = raw_roma ? lyrics_parse_ruby(raw_roma, ruby, LYRICS_RUBY_MAX) : 0;
+		int ruby_count = (raw_roma && tmp_ruby) ? lyrics_parse_ruby(raw_roma, tmp_ruby, LYRICS_RUBY_MAX) : 0;
 
-		if (raw_roma && raw_roma[0]) {
-			lyrics_ruby_to_plain(raw_roma, plain_roma, sizeof(plain_roma));
-		} else {
-			if (!lyrics_fallback_romaji(src, plain_roma, sizeof(plain_roma))) {
-				plain_roma[0] = '\0';
+		plain_roma[0] = '\0';
+		if (ruby_count == 0) {
+			if (raw_roma && raw_roma[0]) {
+				lyrics_ruby_to_plain(raw_roma, plain_roma, sizeof(plain_roma));
+			} else {
+				if (!lyrics_fallback_romaji(src, plain_roma, sizeof(plain_roma))) {
+					plain_roma[0] = '\0';
+				}
 			}
 		}
 
-		// Lines with no Romaji (e.g. pure English "Sha la la") stay a single crisp native label.
-		if (!plain_roma[0] && ruby_count == 0) {
-			lv_obj_t *line = lv_label_create(lyrics_view);
-			lv_label_set_text(line, raw);
-			lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
-			lv_obj_set_width(line, lv_pct(100));
-			lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
-			lv_obj_set_style_text_font(line, &font_ui_24, 0);
-			lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
-			lv_obj_set_event_bubble(line, true);
-			lv_obj_set_clickable(line, false);
+		lyrics_draw_line_t *dl = calloc(1, sizeof(*dl));
+		if (!dl) {
 			continue;
 		}
+		dl->index = i;
+		size_t src_len = strlen(src) + 1;
+		size_t pr_len = strlen(plain_roma) + 1;
+		size_t zh_len = strlen(zh) + 1;
+		dl->arena = malloc(src_len + pr_len + zh_len);
+		if (!dl->arena) {
+			free(dl);
+			continue;
+		}
+		char *p = dl->arena;
+		memcpy(p, src, src_len);
+		dl->plain_src = p;
+		p += src_len;
+		memcpy(p, plain_roma, pr_len);
+		dl->plain_roma = p;
+		p += pr_len;
+		memcpy(p, zh, zh_len);
+		dl->zh = p;
 
-		// Container for this lyric line (1 child in lyrics_view for seek/centre/highlight parity).
-		lv_obj_t *box = lv_obj_create(lyrics_view);
-		lv_obj_remove_style_all(box);
-		lv_obj_set_size(box, lv_pct(100), LV_SIZE_CONTENT);
-		lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
-		lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_row(box, 3, 0);
-		lv_obj_set_scrollable(box, false);
-		lv_obj_set_clickable(box, false);
-		lv_obj_set_event_bubble(box, true);
-
-		if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
-			if (plain_roma[0]) {
-				lyrics_make_sublabel(box, plain_roma, &font_ui_18,
-									 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, true);
-			}
-			if (zh[0]) {
-				lyrics_make_sublabel(box, zh, &font_ui_24,
-									 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, true);
-			}
-		} else {
-			// LYRICS_ROMA_ALL: per-word Ruby aligned directly above each Japanese token.
-			if (ruby_count > 0) {
-				lv_obj_t *row = lv_obj_create(box);
-				lv_obj_remove_style_all(row);
-				lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
-				lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-				lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
-				lv_obj_set_style_pad_column(row, 4, 0);
-				lv_obj_set_style_pad_row(row, 4, 0);
-				lv_obj_set_scrollable(row, false);
-				lv_obj_set_clickable(row, false);
-				lv_obj_set_event_bubble(row, true);
-
-				for (int t = 0; t < ruby_count; t++) {
-					lv_obj_t *cell = lv_obj_create(row);
-					lv_obj_remove_style_all(cell);
-					lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-					lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
-					lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-					lv_obj_set_style_pad_row(cell, 0, 0);
-					lv_obj_set_scrollable(cell, false);
-					lv_obj_set_clickable(cell, false);
-					lv_obj_set_event_bubble(cell, true);
-
-					if (ruby[t].roma[0]) {
-						lyrics_make_sublabel(cell, ruby[t].roma, &font_ui_14,
-											 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, false);
-					}
-					lyrics_make_sublabel(cell, ruby[t].text, &font_ui_22,
-										 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, false);
-				}
-			} else {
-				if (plain_roma[0]) {
-					lyrics_make_sublabel(box, plain_roma, &font_ui_14,
-										 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, true);
-				}
-				lyrics_make_sublabel(box, src, &font_ui_22,
-									 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, true);
-			}
-			if (zh[0]) {
-				lyrics_make_sublabel(box, zh, &font_ui_18,
-									 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 5 / 6) : LV_OPA_80, true);
+		if (ruby_count > 0) {
+			dl->ruby = malloc((size_t)ruby_count * sizeof(*dl->ruby));
+			if (dl->ruby) {
+				memcpy(dl->ruby, tmp_ruby, (size_t)ruby_count * sizeof(*dl->ruby));
+				dl->ruby_count = ruby_count;
 			}
 		}
+
+		lyrics_draw_line_layout(dl, avail_w, lyrics_roma_mode);
+
+		lv_obj_t *row = lv_obj_create(lyrics_view);
+		lv_obj_remove_style_all(row);
+		lv_obj_set_size(row, lv_pct(100), dl->height);
+		lv_obj_set_scrollable(row, false);
+		lv_obj_set_clickable(row, false);
+		lv_obj_set_event_bubble(row, true);
+		lv_obj_set_user_data(row, dl);
+		lv_obj_add_event_cb(row, lyrics_draw_line_cb, LV_EVENT_DRAW_MAIN, dl);
+		lv_obj_add_event_cb(row, lyrics_draw_line_delete_cb, LV_EVENT_DELETE, dl);
 	}
+
+	free(tmp_ruby);
 	lyrics_roma_btn_paint();
+}
+
+static void lyrics_fill_if_dirty(void) {
+	if (lyrics_dirty) {
+		lyrics_fill();
+	}
 }
 
 typedef struct {
@@ -1671,7 +2013,17 @@ static void lyrics_arrived(void *user) {
 		lyrics_free(&lyrics_cur);
 		lyrics_cur = job->lyrics; // handed over, found or empty
 		lyrics_loaded = true;
-		lyrics_fill();
+		if (lyrics_on_screen()) {
+			lyrics_fill();
+		} else {
+			lyrics_dirty = true;
+			if (lyrics_view) {
+				lv_obj_clean(lyrics_view);
+			}
+			lyrics_lit = -1;
+			lyrics_centred = false;
+			lyrics_roma_btn_paint();
+		}
 		lyrics_settle();
 	} else {
 		lyrics_free(&job->lyrics);
@@ -1769,43 +2121,24 @@ static void lyrics_centre(lv_obj_t *label) {
 	lv_anim_start(&a);
 }
 
-static void lyrics_paint_tree(lv_obj_t *obj, bool lit) {
-	if (lv_obj_check_type(obj, &lv_label_class)) {
-		uint8_t base_opa = (uint8_t)(uintptr_t)lv_obj_get_user_data(obj);
-		lv_opa_t opa;
-		if (base_opa == 0) {
-			opa = lit ? LV_OPA_COVER : LYRICS_DIM_OPA;
-		} else if (lit) {
-			// Preserve visual hierarchy on active line: romaji softer, ZH slightly softer, main crisp.
-			const lv_font_t *f = lv_obj_get_style_text_font(obj, 0);
-			opa = (f == &font_ui_14 || (f == &font_ui_18 && lv_obj_get_parent(obj) != lyrics_view)) ? LV_OPA_80 : LV_OPA_COVER;
-			if (f == &font_ui_14) {
-				opa = LV_OPA_70;
-			}
-		} else {
-			opa = base_opa;
-		}
-		lv_obj_set_style_text_opa(obj, opa, 0);
-		return;
-	}
-	uint32_t n = lv_obj_get_child_count(obj);
-	for (uint32_t i = 0; i < n; i++) {
-		lyrics_paint_tree(lv_obj_get_child(obj, i), lit);
-	}
-}
-
 static void lyrics_paint_line(int index, bool lit) {
 	if (!lyrics_view || index < 0 || index >= (int)lv_obj_get_child_count(lyrics_view)) {
 		return;
 	}
 	lv_obj_t *line = lv_obj_get_child(lyrics_view, index);
-	// Unlit, the line wears the column's colour (see lyrics_look()).
-	if (lit) {
-		lv_obj_set_style_text_color(line, chrome_accent(), 0);
-	} else {
-		lv_obj_remove_local_style_prop(line, LV_STYLE_TEXT_COLOR, 0);
+	if (lv_obj_check_type(line, &lv_label_class)) {
+		// Unlit, the line wears the column's colour (see lyrics_look()).
+		if (lit) {
+			lv_obj_set_style_text_color(line, chrome_accent(), 0);
+			lv_obj_set_style_text_opa(line, LV_OPA_COVER, 0);
+		} else {
+			lv_obj_remove_local_style_prop(line, LV_STYLE_TEXT_COLOR, 0);
+			lv_obj_set_style_text_opa(line, LYRICS_DIM_OPA, 0);
+		}
+		return;
 	}
-	lyrics_paint_tree(line, lit);
+	// Custom-drawn Ruby line reads lyrics_lit directly on draw.
+	lv_obj_invalidate(line);
 }
 
 static void lyrics_repaint_lit(void) {
@@ -1980,8 +2313,11 @@ static void lyrics_find_make_room(lv_obj_t *col) {
 }
 
 static void lyrics_find_sync(bool full) {
+	bool full_changed = (full != lyrics_roma_full);
 	lyrics_roma_full = full;
-	lyrics_roma_btn_paint();
+	if (full_changed) {
+		lyrics_roma_btn_paint();
+	}
 	if (!lyrics_find_btn) {
 		return;
 	}
@@ -2034,6 +2370,7 @@ static void lyrics_progress_apply(int32_t progress) {
 	} else if (lv_obj_is_hidden(lyrics_pane)) {
 		lv_obj_set_hidden(lyrics_pane, false);
 		lv_obj_move_foreground(lyrics_pane);
+		lyrics_fill_if_dirty();
 	}
 	lyrics_screen_hold_update();
 	lv_obj_set_x(lyrics_pane, lyrics_pane_x + travel * (LYRICS_FULL - progress) / LYRICS_FULL);
@@ -2160,6 +2497,11 @@ static void lyrics_layout(void) {
 	lv_obj_set_size(lyrics_pane, w, h + view_y);
 	lv_obj_set_pos(lyrics_view, view_x, view_y);
 	lv_obj_set_size(lyrics_view, view_w, h);
+	int new_inner_w = view_w - 16;
+	if (new_inner_w != lyrics_view_w && lyrics_loaded && lyrics_cur.is_japanese && lyrics_roma_mode != LYRICS_ROMA_OFF) {
+		lyrics_dirty = true;
+	}
+	lyrics_view_w = new_inner_w;
 	lyrics_view_h = h;
 	lyrics_pad();
 	lyrics_mask_build(view_w, h);
@@ -2578,6 +2920,12 @@ static void lyrics_tap_cb(lv_event_t *e) {
 	}
 }
 
+static void lyrics_roma_save_cb(lv_timer_t *t) {
+	(void)t;
+	lyrics_roma_save_timer = NULL;
+	config_save();
+}
+
 static void lyrics_roma_btn_cb(lv_event_t *e) {
 	(void)e;
 	if (player_sheet_drag_active() || switcher_back_drag_active()) {
@@ -2585,13 +2933,23 @@ static void lyrics_roma_btn_cb(lv_event_t *e) {
 	}
 	lyrics_roma_mode = (lyrics_roma_mode + 1) % LYRICS_ROMA_MODE_COUNT;
 	config_set_int("lyrics", "romaji_mode", lyrics_roma_mode);
-	config_save();
-	lyrics_fill();
+	// Defer SD write so rapid mode cycling never stalls the UI thread.
+	if (lyrics_roma_save_timer) {
+		lv_timer_reset(lyrics_roma_save_timer);
+	} else {
+		lyrics_roma_save_timer = lv_timer_create(lyrics_roma_save_cb, 1500, NULL);
+		if (lyrics_roma_save_timer) {
+			lv_timer_set_repeat_count(lyrics_roma_save_timer, 1);
+		}
+	}
+	if (!lyrics_relayout_ruby_in_place()) {
+		lyrics_fill();
+	}
 	device_state_t state;
 	device_state_get(&state);
 	lyrics_follow(state.progress_current_secs);
-	if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
-		toast_plain("\xe7\xbd\x97\xe9\xa9\xac\xe9\x9f\xb3\xef\xbc\x9a\xe4\xbb\x85\xe4\xb8\xad\xe6\x96\x87+\xe7\xbd\x97\xe9\xa9\xac\xe9\x9f\xb3");
+	if (lyrics_roma_mode == LYRICS_ROMA_KANJI) {
+		toast_plain("\xe7\xbd\x97\xe9\xa9\xac\xe9\x9f\xb3\xef\xbc\x9a\xe4\xbb\x85\xe6\xb1\x89\xe5\xad\x97");
 	} else if (lyrics_roma_mode == LYRICS_ROMA_ALL) {
 		toast_plain("\xe7\xbd\x97\xe9\xa9\xac\xe9\x9f\xb3\xef\xbc\x9a\xe5\x85\xa8\xe9\x83\xa8\xe6\x98\xbe\xe7\xa4\xba");
 	} else {

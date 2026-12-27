@@ -58,7 +58,7 @@ bool lyrics_fallback_romaji(const char *jp_text, char *out, size_t cap);
 
 // Ruby-aligned token pair parsed from ".roma.lrc" lines encoded as
 // "surface\x1fromaji\tsurface\x1fromaji...".
-#define LYRICS_RUBY_MAX 24
+#define LYRICS_RUBY_MAX 40
 typedef struct {
 	char text[48];
 	char roma[48];
