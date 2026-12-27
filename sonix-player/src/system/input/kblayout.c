@@ -188,6 +188,12 @@ static const layout_info_t layouts[KB_LAYOUT_COUNT] = {
 						   {".,?!\'", "ABC\xc3\x86\xc3\x85", "DEF", "GHI", "JKL", "MNO\xc3\x98", "PQRS", "TUV",
 							"WXYZ"},
 						   "Norsk"},
+	[KB_LAYOUT_CHINESE] = {"\xe4\xb8\xad\xe6\x96\x87",
+						   {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+						   {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"},
+						   {T9_LATIN_LOWER},
+						   {T9_LATIN_UPPER},
+						   "Chinese"},
 };
 
 // The letters a held key offers, the way a phone keyboard does: one entry per
@@ -235,7 +241,7 @@ static const struct {
 // The config file keeps names, not indices.
 static const char *const layout_keys[KB_LAYOUT_COUNT] = {"english", "italian", "german", "spanish",	 "french", "russian",
 														 "ukrainian", "dutch",   "polish",  "portuguese", "czech", "japanese",
-														 "norwegian"};
+														 "norwegian", "chinese"};
 
 static uint8_t in_use[KB_LAYOUT_COUNT];
 static uint8_t in_use_n;
@@ -444,9 +450,21 @@ static void load(void) {
 	// else waits in the other list, because a page of alphabets is a list to
 	// choose from, not a default.
 	kblayout_t mine = layout_for_language();
-	if (!placed[mine] && in_use_n == 0) {
-		placed[mine] = true;
-		in_use[in_use_n++] = (uint8_t)mine;
+	if (in_use_n == 0) {
+		if (mine == KB_LAYOUT_CHINESE) {
+			// Enable Chinese Pinyin, Japanese IME, and English together out of the box
+			// for Chinese UI users so song search works in all three languages immediately.
+			const kblayout_t cjk_defaults[] = {KB_LAYOUT_CHINESE, KB_LAYOUT_JAPANESE, KB_LAYOUT_ENGLISH};
+			for (size_t i = 0; i < sizeof(cjk_defaults) / sizeof(cjk_defaults[0]); i++) {
+				if (!placed[cjk_defaults[i]]) {
+					placed[cjk_defaults[i]] = true;
+					in_use[in_use_n++] = (uint8_t)cjk_defaults[i];
+				}
+			}
+		} else if (!placed[mine]) {
+			placed[mine] = true;
+			in_use[in_use_n++] = (uint8_t)mine;
+		}
 	}
 	for (int i = 0; i < KB_LAYOUT_COUNT; i++) {
 		if (!placed[i]) {

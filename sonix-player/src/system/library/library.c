@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "src/system/core/config.h"
+#include "src/system/input/romanize.h"
 #include "src/system/db/sqlite3.h"
 #include "src/system/library/cue.h"
 #include "src/system/decode/mp4.h"
@@ -546,7 +547,7 @@ static sort_group_t sort_group_of(uint32_t code) {
 	if (code == 0) {
 		return SORT_GROUP_EMPTY;
 	}
-	if (code >= '0' && code <= '9') {
+	if ((code >= '0' && code <= '9') || romanize_fullwidth_digit(code)) {
 		return SORT_GROUP_DIGIT;
 	}
 	if ((code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z')) {
@@ -557,6 +558,13 @@ static sort_group_t sort_group_of(uint32_t code) {
 	}
 	if (code >= 0xC0 && code <= 0x24F) {
 		return SORT_GROUP_LATIN; // accented Latin, Latin Extended-A/B
+	}
+	if (romanize_is_cjk_punct(code)) {
+		return SORT_GROUP_SYMBOL; // CJK/full-width brackets and punctuation -> '#'
+	}
+	char rbuf[8];
+	if (romanize_codepoint(code, 0, NULL, rbuf)) {
+		return SORT_GROUP_LATIN; // CJK/Kana/Hangul/Cyrillic/Greek/full-width Latin -> A-Z
 	}
 	if (code >= 0x370 && code <= 0x3FF) {
 		return SORT_GROUP_GREEK;
@@ -686,109 +694,109 @@ static int skip_article(const char *text, int length) {
 	return 0;
 }
 
-// The collation the schema names. Compares group first, then folded code
-// points, then length -- so the result is a total order and SQLite is happy.
-// Non-static: the audiobook database registers the very same ordering (see
-// library.h), so "The Hobbit" files under H there just as "The Beatles" files
-// under B here.
-int library_collate_listorder(void *unused, int len_a, const void *a, int len_b, const void *b) {
-	(void)unused;
-
-	const char *text_a = a;
-	const char *text_b = b;
-
-	int pos_a = skip_article(text_a, len_a);
-	int pos_b = skip_article(text_b, len_b);
-
-	uint32_t first_a = 0, first_b = 0;
-	int peek_a = pos_a, peek_b = pos_b;
-	first_a = utf8_next(text_a, len_a, &peek_a);
-	first_b = utf8_next(text_b, len_b, &peek_b);
-
-	sort_group_t group_a = sort_group_of(first_a);
-	sort_group_t group_b = sort_group_of(first_b);
-
-	if (group_a != group_b) {
-		return group_a < group_b ? -1 : 1;
-	}
-
-	for (;;) {
-		uint32_t code_a = utf8_next(text_a, len_a, &pos_a);
-		uint32_t code_b = utf8_next(text_b, len_b, &pos_b);
-
-		if (code_a == 0 || code_b == 0) {
-			if (code_a == code_b) {
-				return 0;
-			}
-			return code_a == 0 ? -1 : 1;
-		}
-
-		code_a = fold_case(code_a);
-		code_b = fold_case(code_b);
-
-		if (code_a != code_b) {
-			return code_a < code_b ? -1 : 1;
-		}
-	}
-}
-
-// The collation's order, written down as bytes.
-//
-// library_collate_listorder() above compares two things, in order: the script
-// group of the first character, then the folded code points one at a time.
-// Both go into a string whose plain byte order is that same order -- the group
-// as one printable digit, then the folded code points re-encoded as UTF-8,
-// whose byte order is code point order, which is exactly what the collation
-// compares. Where one string runs out first, memcmp over the shorter length
-// and then the lengths is the same answer the collation gives, and that is what
-// SQLite's BINARY collation does.
-//
-// So "ORDER BY sortkey" answers what "ORDER BY name COLLATE listorder" answers,
-// and an ordinary index can serve it. That is the whole point: the collation is
-// registered at runtime, so no index can be built on it, and a list ordered by
-// it has to sort the entire table into a temporary b-tree before drawing a row.
-//
-// The key holds no zero byte and is never empty, so it stores as TEXT.
-void library_sort_key(const char *text, char *out, size_t out_size) {
+static void sort_key_from_slice(const char *text, int length, char *out, size_t out_size) {
 	if (!out || out_size < 2) {
 		return;
 	}
-	if (!text) {
-		text = "";
+	if (!text || length <= 0) {
+		out[0] = '0';
+		out[1] = '\0';
+		return;
 	}
 
-	int length = (int)strlen(text);
 	int pos = skip_article(text, length);
 
-	// The group of the first character, unfolded -- the collation looks at it
-	// before it folds anything. The enum's numbering is the order the groups
-	// sort in, and there are ten of them, so one digit says it and compares the
-	// right way round.
 	int peek = pos;
 	uint32_t first = utf8_next(text, length, &peek);
 	size_t at = 0;
 	out[at++] = (char)('0' + (int)sort_group_of(first));
 
-	for (;;) {
-		uint32_t code = utf8_next(text, length, &pos);
+	// Primary key: romanized/pinyin/folded lowercase characters so Chinese,
+	// Japanese, Korean, Cyrillic, and Greek interleave naturally in A-Z.
+	// Reserve the second half of the buffer for the folded original tie-breaker.
+	size_t primary_cap = out_size > 16 ? out_size / 2 : out_size - 1;
+	int ppos = pos;
+	while (at < primary_cap) {
+		uint32_t code = utf8_next(text, length, &ppos);
 		if (code == 0) {
 			break;
 		}
-		code = fold_case(code);
+		int npos = ppos;
+		uint32_t next_code = utf8_next(text, length, &npos);
 
+		uint32_t fw_digit = romanize_fullwidth_digit(code);
+		if (fw_digit) {
+			out[at++] = (char)fw_digit;
+			continue;
+		}
+
+		bool consumed_next = false;
+		char rbuf[8];
+		const char *rom = romanize_codepoint(code, next_code, &consumed_next, rbuf);
+		if (rom) {
+			if (consumed_next) {
+				ppos = npos;
+			}
+			for (const char *r = rom; *r && at < primary_cap; r++) {
+				out[at++] = *r;
+			}
+			continue;
+		}
+
+		code = fold_case(romanize_normalize_punct(code));
 		char encoded[4];
 		int bytes = utf8_encode(code, encoded);
-
-		if (at + (size_t)bytes >= out_size) {
-			// Two names sharing five hundred bytes of prefix get the same key
-			// and land next to each other in an order nothing else decides.
+		if (at + (size_t)bytes > primary_cap) {
 			break;
 		}
 		memcpy(out + at, encoded, (size_t)bytes);
 		at += (size_t)bytes;
 	}
 
+	// Tie-breaker separator (0x1E < ' ' < 'a') followed by folded UTF-8 original.
+	if (at + 1 < out_size) {
+		out[at++] = '\x1e';
+		int tpos = pos;
+		while (at + 1 < out_size) {
+			uint32_t code = utf8_next(text, length, &tpos);
+			if (code == 0) {
+				break;
+			}
+			code = fold_case(code);
+			char encoded[4];
+			int bytes = utf8_encode(code, encoded);
+			if (at + (size_t)bytes >= out_size) {
+				break;
+			}
+			memcpy(out + at, encoded, (size_t)bytes);
+			at += (size_t)bytes;
+		}
+	}
+
 	out[at] = '\0';
+}
+
+// The collation the schema names. Guaranteed identical to byte order of
+// library_sort_key() so indexed queries, unindexed queries, and audiobooks all
+// share the exact same A-Z Pinyin/Romaji order.
+int library_collate_listorder(void *unused, int len_a, const void *a, int len_b, const void *b) {
+	(void)unused;
+
+	char key_a[LIBRARY_SORT_KEY_MAX];
+	char key_b[LIBRARY_SORT_KEY_MAX];
+	sort_key_from_slice((const char *)a, len_a, key_a, sizeof(key_a));
+	sort_key_from_slice((const char *)b, len_b, key_b, sizeof(key_b));
+	return strcmp(key_a, key_b);
+}
+
+// The collation's order, written down as bytes.
+//
+// The key holds no zero byte and is never empty, so it stores as TEXT.
+void library_sort_key(const char *text, char *out, size_t out_size) {
+	if (!text) {
+		text = "";
+	}
+	sort_key_from_slice(text, (int)strlen(text), out, out_size);
 }
 
 // sortkey(x) inside SQL, so a database written before the column existed can be
@@ -1040,6 +1048,13 @@ char library_index_letter(const char *name) {
 		return '#';
 	}
 
+	uint32_t next_code = utf8_next(name, length, &pos);
+	char rbuf[8];
+	const char *rom = romanize_codepoint(code, next_code, NULL, rbuf);
+	if (rom && rom[0] >= 'a' && rom[0] <= 'z') {
+		return (char)(rom[0] - 32);
+	}
+
 	code = fold_case(code); // an accented letter files under the plain one
 	if (code >= 'a' && code <= 'z') {
 		return (char)(code - 32);
@@ -1133,7 +1148,9 @@ static void set_temp_directory(const char *db_path) {
 // True once every row of the media tables carries a key. Read without the lock
 // while a query is being built: the SQL that comes out is right either way, and
 // the worst a stale read can do is order one list by the collation instead.
+#define LIBRARY_SORTKEY_VERSION 2
 static volatile bool sortkeys_ready;
+static bool sortkeys_upgrade_needed;
 
 static pthread_t backfill_thread;
 static bool backfill_started;
@@ -1214,8 +1231,13 @@ static void *backfill_worker(void *arg) {
 	// albums, not hundreds of thousands.
 	for (size_t i = 1; i < sizeof(KEYED_TABLES) / sizeof(KEYED_TABLES[0]) && !backfill_stop; i++) {
 		char sql[192];
-		snprintf(sql, sizeof(sql), "UPDATE %s SET sortkey=sortkey(%s) WHERE sortkey IS NULL", KEYED_TABLES[i].table,
-				 KEYED_TABLES[i].column);
+		if (sortkeys_upgrade_needed) {
+			snprintf(sql, sizeof(sql), "UPDATE %s SET sortkey=sortkey(%s)", KEYED_TABLES[i].table,
+					 KEYED_TABLES[i].column);
+		} else {
+			snprintf(sql, sizeof(sql), "UPDATE %s SET sortkey=sortkey(%s) WHERE sortkey IS NULL", KEYED_TABLES[i].table,
+					 KEYED_TABLES[i].column);
+		}
 		pthread_mutex_lock(&db_lock);
 		if (db && exec(sql)) {
 			filled += sqlite3_changes(db);
@@ -1257,6 +1279,16 @@ static void *backfill_worker(void *arg) {
 	}
 
 	if (!backfill_stop && !sortkeys_missing()) {
+		pthread_mutex_lock(&db_lock);
+		if (db && sortkeys_upgrade_needed) {
+			char vsql[96];
+			snprintf(vsql, sizeof(vsql), "INSERT OR REPLACE INTO VERSION_TABLE(version_id) VALUES (%d)",
+					 LIBRARY_SORTKEY_VERSION);
+			if (exec(vsql)) {
+				sortkeys_upgrade_needed = false;
+			}
+		}
+		pthread_mutex_unlock(&db_lock);
 		build_sort_indexes();
 		sortkeys_ready = true;
 		printf("library: %d sort keys filled in in %u ms; the lists are indexed from now on\n", filled,
@@ -1265,15 +1297,43 @@ static void *backfill_worker(void *arg) {
 	return NULL;
 }
 
+static bool sortkeys_version_current(void) {
+	bool ok = false;
+	char sql[96];
+	snprintf(sql, sizeof(sql), "SELECT 1 FROM VERSION_TABLE WHERE version_id=%d LIMIT 1", LIBRARY_SORTKEY_VERSION);
+	pthread_mutex_lock(&db_lock);
+	if (db) {
+		ok = count_rows(sql) > 0;
+	}
+	pthread_mutex_unlock(&db_lock);
+	return ok;
+}
+
 static void sortkeys_start_backfill(void) {
+	sortkeys_upgrade_needed = !sortkeys_version_current();
+	if (sortkeys_upgrade_needed) {
+		pthread_mutex_lock(&db_lock);
+		bool empty = db && count_rows("SELECT 1 FROM MEDIA_TABLE LIMIT 1") == 0;
+		if (empty) {
+			char vsql[96];
+			snprintf(vsql, sizeof(vsql), "INSERT OR REPLACE INTO VERSION_TABLE(version_id) VALUES (%d)",
+					 LIBRARY_SORTKEY_VERSION);
+			exec(vsql);
+			sortkeys_upgrade_needed = false;
+		}
+		pthread_mutex_unlock(&db_lock);
+	}
+
 	// The ordinary case: every boot but the first one after the upgrade.
-	if (!sortkeys_missing()) {
+	if (!sortkeys_upgrade_needed && !sortkeys_missing()) {
 		build_sort_indexes();
 		sortkeys_ready = true;
 		return;
 	}
 
-	printf("library: the index predates the sort keys; filling them in the background\n");
+	printf("library: %s; filling sort keys in the background\n",
+		   sortkeys_upgrade_needed ? "upgrading sort keys to Pinyin/Romaji A-Z order"
+								   : "the index predates the sort keys");
 	backfill_stop = false;
 	if (pthread_create(&backfill_thread, NULL, backfill_worker, NULL) == 0) {
 		backfill_started = true;

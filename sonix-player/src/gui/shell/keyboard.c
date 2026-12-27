@@ -4,6 +4,7 @@
 #include "src/system/input/jpdict.h"
 #include "src/system/input/kana.h"
 #include "src/system/input/kblayout.h"
+#include "src/system/input/pinyindict.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -35,6 +36,12 @@
 // always typed as Latin, whatever this says.
 enum { KB_JP_HIRAGANA = 0, KB_JP_KATAKANA, KB_JP_LATIN, KB_JP_MODE_COUNT };
 #define KB_JP_DEFAULT_MODE KB_JP_HIRAGANA
+
+// What the Chinese layout's letter rows type: Pinyin with candidate conversion,
+// or plain Latin letters. Password fields are always typed as Latin.
+enum { KB_ZH_PINYIN = 0, KB_ZH_LATIN, KB_ZH_MODE_COUNT };
+#define KB_ZH_DEFAULT_MODE KB_ZH_PINYIN
+#define KB_PY_MAX 24
 
 // The kanji candidates offered for the hiragana before the caret (jpdict.c):
 // how many buttons the strip has (a reading can have dozens of candidates, so
@@ -231,6 +238,19 @@ struct keyboard_s {
 	unsigned cand_chars;
 	int cand_page;
 
+	// Chinese Pinyin: pre-edit ASCII buffer (not yet inserted into `field`),
+	// lookup results, and the compact pre-edit pill shown above the candidate bar.
+	uint8_t zh_mode;
+	char py_buf[KB_PY_MAX + 1];
+	pydict_cand_t py_cands[PYDICT_MAX_RESULTS];
+	int py_cand_count;
+	lv_obj_t *zh_btn;
+	lv_obj_t *zh_label;
+	lv_obj_t *lang_btn;
+	lv_obj_t *lang_label;
+	lv_obj_t *cand_preedit;
+	lv_obj_t *cand_preedit_label;
+
 	bool mode_long_pressed; // the "123" key opened the layout menu; eat its click
 	bool shift;
 	bool caps; // set by a shift double-tap: upper case until shift is pressed again
@@ -281,6 +301,29 @@ static lv_color_t kb_tray_color(void) {
 // A password is typed as Latin, whatever the Japanese mode key was left at.
 static bool kb_is_password(const keyboard_t *kb) { return kb->field && lv_textarea_get_password_mode(kb->field); }
 
+// Chinese Pinyin is active on the Chinese layout's letter rows (never in passwords).
+static bool kb_pinyin_active(const keyboard_t *kb) { return kb->layout == KB_LAYOUT_CHINESE && !kb->symbols && !kb->t9_numbers && kb->zh_mode == KB_ZH_PINYIN && !kb_is_password(kb); }
+
+static const char *kb_layout_short_badge(kblayout_t layout) {
+	switch (layout) {
+	case KB_LAYOUT_CHINESE: return "\xe4\xb8\xad";    // 中
+	case KB_LAYOUT_JAPANESE: return "\xe6\x97\xa5";   // 日
+	case KB_LAYOUT_ENGLISH: return "EN";
+	case KB_LAYOUT_FRENCH: return "FR";
+	case KB_LAYOUT_GERMAN: return "DE";
+	case KB_LAYOUT_SPANISH: return "ES";
+	case KB_LAYOUT_ITALIAN: return "IT";
+	case KB_LAYOUT_PORTUGUESE: return "PT";
+	case KB_LAYOUT_DUTCH: return "NL";
+	case KB_LAYOUT_POLISH: return "PL";
+	case KB_LAYOUT_CZECH: return "CS";
+	case KB_LAYOUT_NORWEGIAN: return "NO";
+	case KB_LAYOUT_RUSSIAN: return "RU";
+	case KB_LAYOUT_UKRAINIAN: return "UK";
+	default: return "AB";
+	}
+}
+
 // The mode of the Japanese layout as it is in force.
 static uint8_t kb_jp_mode_now(const keyboard_t *kb) { return kb_is_password(kb) ? KB_JP_LATIN : kb->jp_mode; }
 
@@ -304,10 +347,11 @@ static void kb_show_panel(keyboard_t *kb) {
 	}
 	bool t9 = config_get_int("other", "keyboard_t9", 0) != 0;
 	bool japanese = kb->layout == KB_LAYOUT_JAPANESE && !kb->t9_numbers;
+	bool chinese_qwerty = kb->layout == KB_LAYOUT_CHINESE && !kb->t9_numbers;
 	// What is typed into a password has to be what is stored: Latin, on the QWERTY.
 	bool password = kb->field && lv_textarea_get_password_mode(kb->field);
 	bool kana_pad = kb->kpad && t9 && japanese && kb->jp_mode != KB_JP_LATIN && !password;
-	bool qwerty = !t9 || (japanese && (kb->jp_mode == KB_JP_LATIN || password));
+	bool qwerty = !t9 || chinese_qwerty || (japanese && (kb->jp_mode == KB_JP_LATIN || password));
 	if (kb->kpad) {
 		lv_obj_set_hidden(kb->kpad, !kana_pad);
 	}
@@ -375,7 +419,72 @@ static void kb_cand_hide(keyboard_t *kb) {
 	kb->cand_chars = 0;
 	kb->cand_page = 0;
 	kb->cand_reading[0] = '\0';
+	kb->py_cand_count = 0;
 	if (kb->cand_bar) {
+		lv_obj_set_hidden(kb->cand_bar, true);
+	}
+	if (kb->cand_preedit) {
+		lv_obj_set_hidden(kb->cand_preedit, true);
+	}
+}
+
+static void kb_py_clear(keyboard_t *kb) {
+	kb->py_buf[0] = '\0';
+	kb->py_cand_count = 0;
+	kb->cand_page = 0;
+	if (kb->cand_preedit) {
+		lv_obj_set_hidden(kb->cand_preedit, true);
+	}
+	if (kb->cand_bar && kb->layout == KB_LAYOUT_CHINESE) {
+		lv_obj_set_hidden(kb->cand_bar, true);
+	}
+}
+
+static void kb_py_flush_raw(keyboard_t *kb) {
+	if (kb->py_buf[0] && kb->field) {
+		lv_textarea_add_text(kb->field, kb->py_buf);
+	}
+	kb_py_clear(kb);
+}
+
+static void kb_py_show_page(keyboard_t *kb) {
+	for (int i = 0; i < KB_CAND_PAGE; i++) {
+		int index = kb->cand_page * KB_CAND_PAGE + i;
+		bool on = index < kb->py_cand_count;
+		lv_obj_set_hidden(kb->cand_btn[i], !on);
+		if (on) {
+			lv_label_set_text(kb->cand_label[i], kb->py_cands[index].text);
+		}
+	}
+	lv_obj_set_hidden(kb->cand_next, kb->py_cand_count <= KB_CAND_PAGE);
+	lv_obj_scroll_to_x(kb->cand_list, 0, LV_ANIM_OFF);
+}
+
+static void kb_py_refresh(keyboard_t *kb) {
+	if (!kb->cand_bar) {
+		return;
+	}
+	if (!kb_pinyin_active(kb) || !kb->py_buf[0] || !kb->tray || lv_obj_is_hidden(kb->tray)) {
+		kb->py_cand_count = 0;
+		kb->cand_page = 0;
+		lv_obj_set_hidden(kb->cand_bar, true);
+		if (kb->cand_preedit) {
+			lv_obj_set_hidden(kb->cand_preedit, true);
+		}
+		return;
+	}
+	kb->py_cand_count = pydict_lookup(kb->py_buf, kb->py_cands, PYDICT_MAX_RESULTS);
+	kb->cand_page = 0;
+	if (kb->cand_preedit && kb->cand_preedit_label) {
+		lv_label_set_text(kb->cand_preedit_label, kb->py_buf);
+		lv_obj_set_hidden(kb->cand_preedit, false);
+		lv_obj_move_foreground(kb->cand_preedit);
+	}
+	if (kb->py_cand_count > 0) {
+		kb_py_show_page(kb);
+		lv_obj_set_hidden(kb->cand_bar, false);
+		lv_obj_move_foreground(kb->cand_bar);
+	} else {
 		lv_obj_set_hidden(kb->cand_bar, true);
 	}
 }
@@ -404,6 +513,13 @@ static void kb_cand_refresh(keyboard_t *kb) {
 	if (!kb->cand_bar) {
 		return; // still being built
 	}
+	if (kb->layout == KB_LAYOUT_CHINESE) {
+		kb_py_refresh(kb);
+		return;
+	}
+	if (kb->cand_preedit) {
+		lv_obj_set_hidden(kb->cand_preedit, true);
+	}
 	if (!kb_cand_active(kb) || kana_pending(&kb->kana)[0]) {
 		kb_cand_hide(kb); // a romaji letter still waiting is not a reading yet
 		return;
@@ -427,11 +543,21 @@ static void kb_cand_refresh(keyboard_t *kb) {
 	}
 	kb_cand_show_page(kb);
 	lv_obj_set_hidden(kb->cand_bar, false);
+	lv_obj_move_foreground(kb->cand_bar);
 }
 
 static void kb_cand_next_cb(lv_event_t *e) {
 	keyboard_t *kb = lv_event_get_user_data(e);
-	if (!kb || !kb->cand_chars) {
+	if (!kb) {
+		return;
+	}
+	if (kb->layout == KB_LAYOUT_CHINESE && kb->py_cand_count > 0) {
+		int pages = (kb->py_cand_count + KB_CAND_PAGE - 1) / KB_CAND_PAGE;
+		kb->cand_page = (kb->cand_page + 1) % pages;
+		kb_py_show_page(kb);
+		return;
+	}
+	if (!kb->cand_chars) {
 		return;
 	}
 	int pages = (kb->cand_hit.count + KB_CAND_PAGE - 1) / KB_CAND_PAGE;
@@ -445,6 +571,20 @@ static void kb_cand_cb(lv_event_t *e) {
 		return;
 	}
 	keyboard_t *kb = ref->kb;
+
+	if (kb->layout == KB_LAYOUT_CHINESE && kb->py_buf[0]) {
+		int index = kb->cand_page * KB_CAND_PAGE + ref->index;
+		if (index < 0 || index >= kb->py_cand_count) {
+			return;
+		}
+		pydict_cand_t picked = kb->py_cands[index];
+		lv_textarea_add_text(kb->field, picked.text);
+		size_t plen = strlen(kb->py_buf);
+		size_t drop = picked.consumed <= plen ? picked.consumed : plen;
+		memmove(kb->py_buf, kb->py_buf + drop, plen - drop + 1);
+		kb_py_refresh(kb);
+		return;
+	}
 
 	// The caret may have been moved, or the text changed by the page, since the
 	// strip was built. Take the reading again and pick only if it is the same
@@ -559,7 +699,7 @@ static void kb_apply_layout(keyboard_t *kb) {
 	if (!kb->rows[0]) {
 		return;
 	}
-	if (kb->layout == KB_LAYOUT_JAPANESE) {
+	if (kb->layout == KB_LAYOUT_JAPANESE || kb->layout == KB_LAYOUT_CHINESE) {
 		kb_japanese_ensure(kb);
 	}
 
@@ -617,6 +757,7 @@ static void kb_layout_pick(void *user) {
 	}
 	keyboard_t *kb = layout_choices[i].kb;
 	kb_kana_flush(kb); // the romaji typed so far belongs to the layout being left
+	kb_py_flush_raw(kb);
 	kb->layout = layout_choices[i].layout;
 	kb->symbols = false;	 // the letters are the point of the choice
 	kb->symbols2 = false;
@@ -632,8 +773,10 @@ static void kb_screen_left_cb(lv_event_t *e) {
 		return;
 	}
 	kana_reset(&kb->kana); // the field is not in front of anyone any more
+	kb_py_clear(kb);
 	kb_cand_hide(kb);
 	kb->jp_mode = KB_JP_DEFAULT_MODE;
+	kb->zh_mode = KB_ZH_DEFAULT_MODE;
 	if (kb->layout == kblayout_default()) {
 		kb_apply_layout(kb); // the mode key and the third row follow the mode it was put back to
 		return;
@@ -692,6 +835,16 @@ static void kb_refresh_caps(keyboard_t *kb) {
 	}
 	if (kb->kp_jp_label) {
 		lv_label_set_text(kb->kp_jp_label, jp_cap);
+	}
+	bool chinese = kb->layout == KB_LAYOUT_CHINESE;
+	if (kb->zh_btn) {
+		lv_obj_set_hidden(kb->zh_btn, !chinese || kb->symbols || kb_is_password(kb));
+		lv_label_set_text(kb->zh_label, kb->zh_mode == KB_ZH_PINYIN ? "\xe6\x8b\xbc" : "EN");
+	}
+	if (kb->lang_btn) {
+		bool show_lang = kblayout_in_use_count() > 1 && !kb_is_password(kb);
+		lv_obj_set_hidden(kb->lang_btn, !show_lang);
+		lv_label_set_text(kb->lang_label, kb_layout_short_badge(kb->layout));
 	}
 
 	// Shift wears the caps-lock icon while caps lock is on (set by a fast
@@ -939,6 +1092,18 @@ static void kb_letter_cb(lv_event_t *e) {
 	}
 	const char *text = kb_key_text(kb, kb->key_row[index], kb->key_col[index]);
 
+	// Lowercase letters in Chinese Pinyin mode build the pre-edit buffer and
+	// update the candidate strip instead of writing raw ASCII into the field.
+	if (kb_pinyin_active(kb) && !kb->shift && text[0] >= 'a' && text[0] <= 'z' && !text[1]) {
+		size_t plen = strlen(kb->py_buf);
+		if (plen < KB_PY_MAX) {
+			kb->py_buf[plen] = text[0];
+			kb->py_buf[plen + 1] = '\0';
+			kb_py_refresh(kb);
+		}
+		return;
+	}
+
 	// A lower case letter on the Japanese layout is romaji. With shift it is the
 	// Latin capital, as typed, so a word in English can be spelled out.
 	if (kb_romaji_active(kb) && !kb->shift && text[0] && !text[1]) {
@@ -954,6 +1119,7 @@ static void kb_letter_cb(lv_event_t *e) {
 		kb_cand_refresh(kb);
 		return;
 	}
+	kb_py_flush_raw(kb);
 	kb_type(kb, text);
 }
 
@@ -993,6 +1159,13 @@ static void kb_shift_cb(lv_event_t *e) {
 static void kb_delete_cb(lv_event_t *e) {
 	keyboard_t *kb = lv_event_get_user_data(e);
 	if (kb && kb->field) {
+		// In Chinese Pinyin mode, remove the last pre-edit letter first.
+		size_t plen = strlen(kb->py_buf);
+		if (plen > 0) {
+			kb->py_buf[plen - 1] = '\0';
+			kb_py_refresh(kb);
+			return;
+		}
 		// A romaji letter still waiting goes first, one at a time.
 		kb_kana_check_caret(kb);
 		if (kana_edit_backspace(&kb->kana, &KB_KANA_SINK, kb)) {
@@ -1025,6 +1198,7 @@ static void kb_mode_cb(lv_event_t *e) {
 		return;
 	}
 	kb_kana_flush(kb); // the symbol pages are typed as they are
+	kb_py_flush_raw(kb);
 	kb->symbols = !kb->symbols;
 	kb->symbols2 = false;
 	kb->shift = false;
@@ -1036,10 +1210,46 @@ static void kb_mode_cb(lv_event_t *e) {
 static void kb_space_cb(lv_event_t *e) {
 	keyboard_t *kb = lv_event_get_user_data(e);
 	if (kb && kb->field) {
+		if (kb->layout == KB_LAYOUT_CHINESE && kb->py_buf[0]) {
+			if (kb->py_cand_count > 0) {
+				pydict_cand_t picked = kb->py_cands[0];
+				lv_textarea_add_text(kb->field, picked.text);
+				size_t plen = strlen(kb->py_buf);
+				size_t drop = picked.consumed <= plen ? picked.consumed : plen;
+				memmove(kb->py_buf, kb->py_buf + drop, plen - drop + 1);
+				kb_py_refresh(kb);
+			} else {
+				kb_py_flush_raw(kb);
+				lv_textarea_add_text(kb->field, " ");
+			}
+			return;
+		}
 		kb_kana_flush(kb); // a waiting n becomes its kana before the space
 		lv_textarea_add_text(kb->field, " ");
 		kb_cand_refresh(kb);
 	}
+}
+
+// The Pinyin / EN toggle key on the Chinese layout.
+static void kb_zh_mode_cb(lv_event_t *e) {
+	keyboard_t *kb = lv_event_get_user_data(e);
+	if (!kb) {
+		return;
+	}
+	kb_py_flush_raw(kb);
+	kb->zh_mode = (uint8_t)((kb->zh_mode + 1) % KB_ZH_MODE_COUNT);
+	kb_refresh_caps(kb);
+}
+
+// The visible language button next to "123": opens the same layout menu as
+// long-pressing "123" so Chinese / Japanese / English switching is obvious.
+static void kb_lang_btn_cb(lv_event_t *e) {
+	keyboard_t *kb = lv_event_get_user_data(e);
+	if (!kb) {
+		return;
+	}
+	kb_layouts_cb(e);
+	kb->mode_long_pressed = false; // this is its own button, not "123"
 }
 
 // The key beside "123" on the Japanese layout: hiragana -> katakana -> Latin.
@@ -1063,6 +1273,7 @@ static void kb_accept_flush_cb(lv_event_t *e) {
 	keyboard_t *kb = lv_event_get_user_data(e);
 	if (kb && kb->field) {
 		kb_kana_flush(kb);
+		kb_py_flush_raw(kb);
 	}
 }
 
@@ -1452,6 +1663,13 @@ static void kb_refresh_theme(void) {
 		if (kb->cand_bar) {
 			lv_obj_set_style_bg_color(kb->cand_bar, kb_tray_color(), 0);
 		}
+		if (kb->cand_preedit) {
+			lv_obj_set_style_bg_color(kb->cand_preedit, kb_tray_color(), 0);
+			lv_obj_set_style_border_color(kb->cand_preedit, theme()->accent, 0);
+		}
+		if (kb->cand_preedit_label) {
+			lv_obj_set_style_text_color(kb->cand_preedit_label, theme()->accent, 0);
+		}
 		kb_refresh_caps(kb);
 	}
 
@@ -1476,9 +1694,15 @@ static void kb_build_japanese(keyboard_t *kb) {
 	void *user = kb->accept_user;
 
 	// The mode key sits right after "123": hiragana / katakana / Latin.
-	kb->jp_btn = kb_make_key(kb->qwerty_row4, key_w + 14, kb_jp_mode_cb, kb);
+	kb->jp_btn = kb_make_key(kb->qwerty_row4, key_w + 10, kb_jp_mode_cb, kb);
 	kb->jp_label = kb_key_label(kb->jp_btn);
-	lv_obj_move_to_index(kb->jp_btn, 1);
+	lv_obj_move_to_index(kb->jp_btn, kb->lang_btn ? 2 : 1);
+
+	// Chinese Pinyin / English toggle key, same slot on the Chinese layout.
+	kb->zh_btn = kb_make_key(kb->qwerty_row4, key_w + 10, kb_zh_mode_cb, kb);
+	kb->zh_label = kb_key_label(kb->zh_btn);
+	lv_obj_set_style_text_font(kb->zh_label, &font_ui_22, 0);
+	lv_obj_move_to_index(kb->zh_btn, kb->lang_btn ? 2 : 1);
 
 	// --- the Japanese kana pad ---
 	// The ten-key layout of a Japanese phone, with the controls inside the grid so
@@ -1610,6 +1834,29 @@ static void kb_build_japanese(keyboard_t *kb) {
 		kb->cand_label[i] = kb_key_label(kb->cand_btn[i]);
 	}
 	kb_cand_hide(kb);
+
+	// Compact floating pre-edit pill above the left edge of the candidate bar
+	// so the user always sees the raw Pinyin letters while candidates fill the strip.
+	kb->cand_preedit = lv_obj_create(parent);
+	lv_obj_set_size(kb->cand_preedit, LV_SIZE_CONTENT, 34);
+	lv_obj_align(kb->cand_preedit, LV_ALIGN_BOTTOM_LEFT, 8, -(height + row_h + 4));
+	lv_obj_set_style_bg_color(kb->cand_preedit, kb_tray_color(), 0);
+	lv_obj_set_style_bg_opa(kb->cand_preedit, LV_OPA_90, 0);
+	lv_obj_set_style_border_width(kb->cand_preedit, 1, 0);
+	lv_obj_set_style_border_color(kb->cand_preedit, theme()->accent, 0);
+	lv_obj_set_style_radius(kb->cand_preedit, 8, 0);
+	lv_obj_set_style_pad_hor(kb->cand_preedit, 10, 0);
+	lv_obj_set_style_pad_ver(kb->cand_preedit, 2, 0);
+	lv_obj_set_scrollable(kb->cand_preedit, false);
+	lv_obj_set_clickable(kb->cand_preedit, false);
+	lv_obj_set_hidden(kb->cand_preedit, true);
+
+	kb->cand_preedit_label = lv_label_create(kb->cand_preedit);
+	lv_obj_set_style_text_font(kb->cand_preedit_label, &font_ui_20, 0);
+	lv_obj_set_style_text_color(kb->cand_preedit_label, theme()->accent, 0);
+	lv_label_set_text(kb->cand_preedit_label, "");
+	lv_obj_center(kb->cand_preedit_label);
+
 	kb->jp_built = true;
 }
 
@@ -1630,6 +1877,7 @@ keyboard_t *keyboard_create(lv_obj_t *parent, int width, int height, lv_obj_t *f
 	kb->field = field;
 	kb->host = parent;
 	kb->jp_mode = KB_JP_DEFAULT_MODE;
+	kb->zh_mode = KB_ZH_DEFAULT_MODE;
 	kb->jp_width = width;
 	kb->jp_height = height;
 	kb->accept_icon = accept_icon;
@@ -1703,14 +1951,19 @@ keyboard_t *keyboard_create(lv_obj_t *parent, int width, int height, lv_obj_t *f
 	lv_obj_add_event_cb(kb->delete_btn, kb_delete_cb, LV_EVENT_LONG_PRESSED_REPEAT, kb);
 
 	lv_obj_t *row4 = kb_make_row(kb->qwerty, row_h);
-	lv_obj_t *mode = kb_make_key(row4, 84, kb_mode_cb, kb);
+	lv_obj_t *mode = kb_make_key(row4, 70, kb_mode_cb, kb);
 	kb->mode_label = kb_key_label(mode);
 	// Held rather than tapped, the same key offers the other alphabets in use.
 	lv_obj_add_event_cb(mode, kb_layouts_cb, LV_EVENT_LONG_PRESSED, kb);
 	kb->qwerty_row4 = row4;
+	// Visible language switcher button (hidden when only one layout is in use or in passwords).
+	kb->lang_btn = kb_make_key(row4, key_w + 10, kb_lang_btn_cb, kb);
+	kb->lang_label = kb_key_label(kb->lang_btn);
+	lv_obj_set_style_text_font(kb->lang_label, &font_ui_20, 0);
+	lv_obj_set_hidden(kb->lang_btn, true);
 	lv_obj_t *space = kb_make_key(row4, 0, kb_space_cb, kb); // grows
 	kb_key_icon(space, &icon_space);
-	kb->accept_btn = kb_make_key(row4, 84, NULL, NULL);
+	kb->accept_btn = kb_make_key(row4, 74, NULL, NULL);
 	lv_obj_add_event_cb(kb->accept_btn, kb_accept_flush_cb, LV_EVENT_CLICKED, kb);
 	if (on_accept) {
 		lv_obj_add_event_cb(kb->accept_btn, on_accept, LV_EVENT_CLICKED, user);
@@ -1883,10 +2136,20 @@ void keyboard_set_visible(keyboard_t *kb, bool visible) {
 
 bool keyboard_is_visible(keyboard_t *kb) { return kb && kb->tray && !lv_obj_is_hidden(kb->tray); }
 
+void keyboard_clear_preedit(keyboard_t *kb) {
+	if (!kb) {
+		return;
+	}
+	kana_reset(&kb->kana);
+	kb_py_clear(kb);
+	kb_cand_hide(kb);
+}
+
 void keyboard_set_field(keyboard_t *kb, lv_obj_t *field) {
 	if (kb) {
 		kb->field = field;
 		kana_reset(&kb->kana); // the waiting letters were in the other field
+		kb_py_clear(kb);
 		kb_apply_layout(kb);   // a password is typed as Latin: no mode key, no "-" key
 	}
 }
@@ -2045,7 +2308,9 @@ void keyboard_reset(keyboard_t *kb) {
 	kb->t9_tap = 0;
 	kb->t9_numbers = false;
 	kana_reset(&kb->kana);
+	kb_py_clear(kb);
 	kb->jp_mode = KB_JP_DEFAULT_MODE;
+	kb->zh_mode = KB_ZH_DEFAULT_MODE;
 	if (kb->t9_timer) {
 		lv_timer_pause(kb->t9_timer);
 	}
@@ -2070,6 +2335,7 @@ void keyboard_refresh_layout(void) {
 		}
 		kb->layout = now;
 		kana_reset(&kb->kana);
+		kb_py_clear(kb);
 		kb_apply_layout(kb);
 	}
 }

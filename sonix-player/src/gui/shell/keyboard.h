@@ -30,6 +30,9 @@ lv_obj_t *keyboard_obj(keyboard_t *kb);
 void keyboard_set_visible(keyboard_t *kb, bool visible);
 bool keyboard_is_visible(keyboard_t *kb);
 
+// Discards any pending IME composition (Pinyin / romaji) and hides candidates.
+void keyboard_clear_preedit(keyboard_t *kb);
+
 // Points the keys at another textarea.
 void keyboard_set_field(keyboard_t *kb, lv_obj_t *field);
 

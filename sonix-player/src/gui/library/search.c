@@ -730,6 +730,7 @@ static void refresh_clear_button(void) {
 
 static void clear_clicked_cb(lv_event_t *e) {
 	(void)e;
+	keyboard_clear_preedit(keyboard);
 	lv_textarea_set_text(field, "");
 	results_clear();
 	refresh_clear_button();
