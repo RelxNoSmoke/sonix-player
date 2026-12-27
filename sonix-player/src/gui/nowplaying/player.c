@@ -1363,6 +1363,7 @@ static lv_obj_t *lyrics_head; // the title and artist at the top while the words
 static lv_obj_t *lyrics_head_col;
 static lv_obj_t *lyrics_head_title;
 static lv_obj_t *lyrics_head_artist;
+static void artist_clicked_cb(lv_event_t *e);
 static cover_image_t lyrics_screen_pic; // the blurred sleeve at the shape of the screen
 static unsigned lyrics_bg_generation;
 static int32_t lyrics_progress; // 0 the sleeve, LYRICS_FULL the words
@@ -2434,6 +2435,10 @@ static void lyrics_build(void) {
 	lv_obj_set_style_text_font(lyrics_head_artist, lv_obj_get_style_text_font(song_artist_label, 0), 0);
 	lv_obj_set_style_text_color(lyrics_head_artist, lv_color_make(200, 200, 200), 0);
 	scrolltext_apply(lyrics_head_artist);
+	lv_obj_set_clickable(lyrics_head_artist, true);
+	lv_obj_set_event_bubble(lyrics_head_artist, true);
+	lv_obj_set_ext_click_area(lyrics_head_artist, 8);
+	lv_obj_add_event_cb(lyrics_head_artist, artist_clicked_cb, LV_EVENT_CLICKED, NULL);
 
 	lyrics_find_btn = lv_btn_create(player_screen);
 	lv_obj_set_ignore_layout(lyrics_find_btn, true);
@@ -4585,6 +4590,44 @@ static void book_summary_action(void *user) {
 	audiobookextras_open_current_summary();
 }
 
+// Tapping the artist name on Now Playing opens all tracks by that artist.
+// Guarded against live streams, audiobooks, podcasts, and swipe-to-close drags.
+static void artist_clicked_cb(lv_event_t *e) {
+	if (lv_event_get_target(e) != lv_event_get_current_target(e)) {
+		return; // prevent double-fire when tapping label inside alt_artist_pill
+	}
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	if (audiobook_mode || podcast_mode || live_mode) {
+		return;
+	}
+	device_state_t state;
+	device_state_get(&state);
+	if (!state.current_file[0]) {
+		return;
+	}
+	if (!library_is_open()) {
+		gui_notify_no_card();
+		return;
+	}
+
+	char artist[256] = "";
+	if (!library_track_names(state.current_file, NULL, 0, artist, sizeof(artist)) || !artist[0]) {
+		const char *shown = song_artist_label ? lv_label_get_text(song_artist_label) : "";
+		snprintf(artist, sizeof(artist), "%s", shown && shown[0] ? shown : state.metadata.artist);
+	}
+	if (!artist[0]) {
+		return;
+	}
+
+	player_sheet_close(false);
+	medialist_open(artist, LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ARTIST, artist);
+	if (!medialist_step_back_to_player()) {
+		switcher_set_player_return(medialist_tracks_screen);
+	}
+}
+
 // The overflow button: the book's menu on a book, the episode queue on a
 // podcast, the track menu on anything else.
 static void more_btn_event_cb(lv_event_t *e) {
@@ -5307,6 +5350,10 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_add_style(song_artist_label, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(song_artist_label, &font_ui_24, 0);
 	scrolltext_apply(song_artist_label);
+	lv_obj_set_clickable(song_artist_label, true);
+	lv_obj_set_event_bubble(song_artist_label, true);
+	lv_obj_set_ext_click_area(song_artist_label, 8);
+	lv_obj_add_event_cb(song_artist_label, artist_clicked_cb, LV_EVENT_CLICKED, NULL);
 
 	// Right side: the favourite star over the stream format.
 	lv_obj_t *song_side = lv_obj_create(song_info);
@@ -5673,6 +5720,11 @@ void player_init(gui_config_t *cfg) {
 			alt_title_pill = pill;
 		} else {
 			alt_artist_pill = pill;
+			// Allow tapping the artist pill to open all tracks by this artist while
+			// bubbling drags up to cover_panel so swipe-to-close still works.
+			lv_obj_set_clickable(pill, true);
+			lv_obj_set_event_bubble(pill, true);
+			lv_obj_add_event_cb(pill, artist_clicked_cb, LV_EVENT_CLICKED, NULL);
 		}
 	}
 
