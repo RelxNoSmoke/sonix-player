@@ -53,11 +53,24 @@ bool axpcharge_reg_write(uint8_t reg, uint8_t value) {
 #define AXP_REG_STATUS 0x01
 #define AXP_STATUS_DONE 4
 
+// REG16h[2:0], VBUS input current limit: 0=100, 1=500, 2=900, 3=1000,
+// 4=1500, 5=2000 mA. axp2101.ko defaults to 500 mA (~2.5-3 W), starving fast
+// charging; raise to 1500 mA (7.5 W ceiling) when the 500 mA limit is off.
+#define AXP_REG_IIN_LIM 0x16
+#define AXP_IIN_MASK 0x07u
+#define AXP_IIN_CAP_500 1u
+#define AXP_IIN_FAST 4u
+
 // REG62h[4:0], constant charge current: N*25 mA up to 8 (200 mA), then
-// 200 + (N-8)*100 mA. 11 is 500 mA.
+// 200 + (N-8)*100 mA. 11 is 500 mA, 16 is 1000 mA (AXP2101 hardware max).
+// axp2101.ko initializes to 780 mA which rounds down to 700 mA (13).
 #define AXP_REG_CURRENT 0x62
 #define AXP_CURRENT_MASK 0x1Fu
 #define AXP_CURRENT_CAP 11u
+#define AXP_CURRENT_FAST 16u
+
+#define USB_IIN_NODE "/sys/class/power_supply/usb/charge_control_limit_max"
+#define USB_ICC_NODE "/sys/class/power_supply/usb/constant_charge_current_max"
 
 // REG64h[2:0], charge target voltage: 1 4.00 V, 2 4.10 V, 3 4.20 V, 4 4.35 V,
 // 5 4.40 V. The R1's axp2101.sh loads the driver with
@@ -153,32 +166,32 @@ static bool apply_voltage(void) {
 	return set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, want_voltage ? AXP_VOLTAGE_CAP : voltage_stock);
 }
 
-// On: a current above the cap is saved, then lowered; one already at or below
-// it is left. Off: only a register holding the cap is touched, and only put
-// back to a saved value, so a player that never used the switch keeps its own.
-static bool apply_current(void) {
-	uint8_t v;
-	if (!axp_read(AXP_REG_CURRENT, &v)) {
+static bool write_sysfs_int(const char *path, int value) {
+	int fd = open(path, O_WRONLY);
+	if (fd < 0) {
 		return false;
 	}
-	unsigned field = v & AXP_CURRENT_MASK;
-	long saved = config_get_int("power", CURRENT_KEY, -1);
+	char buf[16];
+	int n = snprintf(buf, sizeof(buf), "%d\n", value);
+	bool ok = n > 0 && write(fd, buf, (size_t)n) == n;
+	close(fd);
+	return ok;
+}
 
-	if (want_current) {
-		if (field <= AXP_CURRENT_CAP) {
-			return true;
-		}
-		if (saved != (long)field) {
-			config_set_int("power", CURRENT_KEY, (long)field);
-			config_save();
-		}
-		return set_field(AXP_REG_CURRENT, AXP_CURRENT_MASK, AXP_CURRENT_CAP);
-	}
+// Sync axp2101.ko's cached charge/input limits via sysfs once on change (not on
+// every 5 s tick, which would keep resetting the driver's PLUG_SETTLE counter).
+static void sync_driver_limits(void) {
+	write_sysfs_int(USB_IIN_NODE, want_current ? 500 : 1500);
+	write_sysfs_int(USB_ICC_NODE, want_current ? 500 : 1000);
+}
 
-	if (field != AXP_CURRENT_CAP || saved <= (long)AXP_CURRENT_CAP || saved > (long)AXP_CURRENT_MASK) {
-		return true;
-	}
-	return set_field(AXP_REG_CURRENT, AXP_CURRENT_MASK, (uint8_t)saved);
+// On: cap both input limit (REG16h) and battery ICC (REG62h) to 500 mA.
+// Off: unlock AXP2101 full rated speed (1500 mA VBUS input limit, 1000 mA ICC)
+// so charging matches stock HiBy R1 (5 W+).
+static bool apply_current(void) {
+	bool ok_iin = set_field(AXP_REG_IIN_LIM, AXP_IIN_MASK, want_current ? AXP_IIN_CAP_500 : AXP_IIN_FAST);
+	bool ok_icc = set_field(AXP_REG_CURRENT, AXP_CURRENT_MASK, want_current ? AXP_CURRENT_CAP : AXP_CURRENT_FAST);
+	return ok_iin && ok_icc;
 }
 
 static bool apply(void) {
@@ -197,13 +210,14 @@ static void log_first_contact(void) {
 		return;
 	}
 	done = true;
-	uint8_t volt, cur;
+	uint8_t volt, cur, iin = 0;
 	if (!axp_read(AXP_REG_VOLTAGE, &volt) || !axp_read(AXP_REG_CURRENT, &cur)) {
 		printf("axpcharge: the PMIC does not answer on %s at 0x%02x\n", AXP_BUS, AXP_ADDR);
 		return;
 	}
-	printf("axpcharge: found REG64h=0x%02x, REG62h=0x%02x (%d mA)\n", volt, cur,
-		   current_ma(cur & AXP_CURRENT_MASK));
+	axp_read(AXP_REG_IIN_LIM, &iin);
+	printf("axpcharge: found REG64h=0x%02x, REG62h=0x%02x (%d mA), REG16h=0x%02x\n", volt, cur,
+		   current_ma(cur & AXP_CURRENT_MASK), iin);
 }
 
 void axpcharge_set(bool limit_voltage, bool limit_current) {
@@ -214,10 +228,12 @@ void axpcharge_set(bool limit_voltage, bool limit_current) {
 	configured = true;
 	want_voltage = limit_voltage;
 	want_current = limit_current;
+	sync_driver_limits();
 	bool ok = apply();
 	next_ms = now_ms() + REASSERT_MS;
-	printf("axpcharge: charge limit %s, 500 mA limit %s%s\n", want_voltage ? "on" : "off",
-		   want_current ? "on" : "off", ok ? "" : " (the PMIC did not take it, retrying)");
+	printf("axpcharge: charge limit %s, 500 mA limit %s (target %s)%s\n", want_voltage ? "on" : "off",
+		   want_current ? "on" : "off", want_current ? "500/500 mA" : "1500/1000 mA",
+		   ok ? "" : " (the PMIC did not take it, retrying)");
 }
 
 void axpcharge_tick(void) {
