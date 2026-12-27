@@ -698,6 +698,83 @@ bool lyrics_fallback_romaji(const char *jp_text, char *out, size_t cap) {
 	return saw_kana;
 }
 
+int lyrics_parse_ruby(const char *roma_line, lyrics_ruby_t *out, int max_out) {
+	if (!roma_line || !out || max_out <= 0 || !strchr(roma_line, '\x1f')) {
+		return 0;
+	}
+	int count = 0;
+	const char *p = roma_line;
+	while (*p && count < max_out) {
+		const char *tab = strchr(p, '\t');
+		size_t tlen = tab ? (size_t)(tab - p) : strlen(p);
+		const char *sep = memchr(p, '\x1f', tlen);
+		if (sep) {
+			size_t slen = (size_t)(sep - p);
+			size_t rlen = tlen - slen - 1;
+			if (slen > 0) {
+				if (slen >= sizeof(out[count].text)) {
+					slen = sizeof(out[count].text) - 1;
+				}
+				if (rlen >= sizeof(out[count].roma)) {
+					rlen = sizeof(out[count].roma) - 1;
+				}
+				memcpy(out[count].text, p, slen);
+				out[count].text[slen] = '\0';
+				if (rlen > 0) {
+					memcpy(out[count].roma, sep + 1, rlen);
+				}
+				out[count].roma[rlen] = '\0';
+				count++;
+			}
+		}
+		if (!tab) {
+			break;
+		}
+		p = tab + 1;
+	}
+	return count;
+}
+
+void lyrics_ruby_to_plain(const char *roma_line, char *out, size_t cap) {
+	if (!out || cap == 0) {
+		return;
+	}
+	out[0] = '\0';
+	if (!roma_line || !roma_line[0]) {
+		return;
+	}
+	if (!strchr(roma_line, '\x1f')) {
+		snprintf(out, cap, "%s", roma_line);
+		return;
+	}
+	size_t at = 0;
+	const char *p = roma_line;
+	while (*p && at + 1 < cap) {
+		const char *tab = strchr(p, '\t');
+		size_t tlen = tab ? (size_t)(tab - p) : strlen(p);
+		const char *sep = memchr(p, '\x1f', tlen);
+		if (sep) {
+			const char *rom = sep + 1;
+			size_t rlen = tlen - (size_t)(sep - p) - 1;
+			if (rlen > 0) {
+				if (at > 0 && at + 1 < cap) {
+					out[at++] = ' ';
+				}
+				if (at + rlen >= cap) {
+					rlen = cap - at - 1;
+				}
+				memcpy(out + at, rom, rlen);
+				at += rlen;
+			}
+		}
+		if (!tab) {
+			break;
+		}
+		p = tab + 1;
+	}
+	out[at] = '\0';
+}
+
 static int count_kana_in_lyrics(const lyrics_t *lyrics) {
 	int count = 0;
 	for (int i = 0; i < lyrics->count && count < 12; i++) {

@@ -56,4 +56,20 @@ void lyrics_split_bilingual(const char *line, char *src_out, size_t src_cap, cha
 // Hepburn romaji. Returns true if at least one kana was converted.
 bool lyrics_fallback_romaji(const char *jp_text, char *out, size_t cap);
 
+// Ruby-aligned token pair parsed from ".roma.lrc" lines encoded as
+// "surface\x1fromaji\tsurface\x1fromaji...".
+#define LYRICS_RUBY_MAX 24
+typedef struct {
+	char text[48];
+	char roma[48];
+} lyrics_ruby_t;
+
+// Parses a ruby-aligned line into `out[]`. Returns token count, or 0 if the
+// line is legacy plain romaji without '\x1f'.
+int lyrics_parse_ruby(const char *roma_line, lyrics_ruby_t *out, int max_out);
+
+// Converts a ruby-aligned line into space-separated plain Romaji text.
+// Copies plain `roma_line` unchanged if it has no '\x1f'.
+void lyrics_ruby_to_plain(const char *roma_line, char *out, size_t cap);
+
 #endif /* LYRICS_H */

@@ -1372,7 +1372,11 @@ enum {
 };
 static int lyrics_roma_mode;
 static lv_obj_t *lyrics_roma_btn;
+static lv_obj_t *lyrics_roma_badge;
 static lv_obj_t *lyrics_roma_label;
+static bool lyrics_roma_full; // tracks whether the lyrics page is currently fully open
+static const lv_image_dsc_t *lyrics_backdrop(void);
+#define LYRICS_FIND_BTN 56
 static cover_image_t lyrics_screen_pic; // the blurred sleeve at the shape of the screen
 static unsigned lyrics_bg_generation;
 static int32_t lyrics_progress; // 0 the sleeve, LYRICS_FULL the words
@@ -1450,42 +1454,69 @@ static void lyrics_note_show(const char *tag) {
 }
 
 static void lyrics_roma_btn_paint(void) {
-	if (!lyrics_roma_btn || !lyrics_roma_label) {
+	if (!lyrics_roma_btn || !lyrics_roma_badge || !lyrics_roma_label) {
 		return;
 	}
-	bool show = lyrics_loaded && lyrics_cur.is_japanese;
+	bool show = lyrics_roma_full && lyrics_now && lyrics_loaded && lyrics_cur.is_japanese;
 	lv_obj_set_hidden(lyrics_roma_btn, !show);
 	if (!show) {
 		return;
 	}
-	const char *cap = "\xe9\x9f\xb3"; // 音 (off)
+	lv_color_t ink = lyrics_backdrop() ? lv_color_white() : theme()->text_primary;
+	// Place symmetrically in the top bar opposite lyrics_find_btn (left beside back chevron).
+	lv_obj_set_pos(lyrics_roma_btn, STUDIO_MARGIN + 56, back_btn_centre_y() - LYRICS_FIND_BTN / 2);
+
+	const char *cap = "\xe3\x81\x82"; // あ (off)
 	if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
-		cap = "\xe9\x9f\xb3+\xe4\xb8\xad"; // 音+中
+		cap = "\xe9\x9f\xb3"; // 音 (仅中文+罗马音)
 	} else if (lyrics_roma_mode == LYRICS_ROMA_ALL) {
-		cap = "\xe5\x85\xa8\xe9\x83\xa8"; // 全部
+		cap = "\xe5\x85\xa8"; // 全 (全部显示)
 	}
 	lv_label_set_text(lyrics_roma_label, cap);
+
 	if (lyrics_roma_mode != LYRICS_ROMA_OFF) {
-		lv_obj_set_style_bg_color(lyrics_roma_btn, chrome_accent(), 0);
-		lv_obj_set_style_bg_opa(lyrics_roma_btn, LV_OPA_90, 0);
-		lv_obj_set_style_border_width(lyrics_roma_btn, 0, 0);
+		lv_obj_set_style_bg_color(lyrics_roma_badge, chrome_accent(), 0);
+		lv_obj_set_style_bg_opa(lyrics_roma_badge, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_width(lyrics_roma_badge, 0, 0);
 		lv_obj_set_style_text_color(lyrics_roma_label, lv_color_white(), 0);
+		lv_obj_set_style_text_opa(lyrics_roma_label, LV_OPA_COVER, 0);
 	} else {
-		lv_obj_set_style_bg_color(lyrics_roma_btn, lv_color_black(), 0);
-		lv_obj_set_style_bg_opa(lyrics_roma_btn, LV_OPA_50, 0);
-		lv_obj_set_style_border_width(lyrics_roma_btn, 1, 0);
-		lv_obj_set_style_border_color(lyrics_roma_btn, lv_color_white(), 0);
-		lv_obj_set_style_border_opa(lyrics_roma_btn, LV_OPA_40, 0);
-		lv_obj_set_style_text_color(lyrics_roma_label, lv_color_white(), 0);
+		lv_obj_set_style_bg_opa(lyrics_roma_badge, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_border_width(lyrics_roma_badge, 1, 0);
+		lv_obj_set_style_border_color(lyrics_roma_badge, ink, 0);
+		lv_obj_set_style_border_opa(lyrics_roma_badge, LV_OPA_50, 0);
+		lv_obj_set_style_text_color(lyrics_roma_label, ink, 0);
+		lv_obj_set_style_text_opa(lyrics_roma_label, LV_OPA_80, 0);
 	}
-	lv_obj_align(lyrics_roma_btn, LV_ALIGN_BOTTOM_RIGHT, -12, -12);
 	lv_obj_move_foreground(lyrics_roma_btn);
+}
+
+// Helper to create a non-interactive bubbling label inside a structured lyric row.
+static lv_obj_t *lyrics_make_sublabel(lv_obj_t *parent, const char *text, const lv_font_t *font,
+									  uint8_t opa_tag, bool wrap) {
+	lv_obj_t *lbl = lv_label_create(parent);
+	lv_label_set_text(lbl, text);
+	if (wrap) {
+		lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+		lv_obj_set_width(lbl, lv_pct(100));
+		lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+	}
+	lv_obj_set_style_text_font(lbl, font, 0);
+	lv_obj_set_style_text_opa(lbl, opa_tag, 0);
+	lv_obj_set_user_data(lbl, (void *)(uintptr_t)opa_tag);
+	lv_obj_set_clickable(lbl, false);
+	lv_obj_set_event_bubble(lbl, true);
+	return lbl;
 }
 
 // The column's scroll position, for its step animation.
 static void lyrics_scroll_exec(void *obj, int32_t y) { lv_obj_scroll_to_y(obj, y, LV_ANIM_OFF); }
 
-// The column's lines, one label each, from lyrics_cur.
+// The column's lines, one child object each, from lyrics_cur.
+// - OFF: single native label (font_ui_26)
+// - ZH : 2-line column (Romaji font_ui_18 softer + Chinese font_ui_24 crisp)
+// - ALL: wrapping Ruby token row (Romaji font_ui_14 centered directly above each JP token
+//        font_ui_22) + Chinese translation (font_ui_18) centered below.
 static void lyrics_fill(void) {
 	if (!lyrics_view) {
 		return;
@@ -1511,50 +1542,115 @@ static void lyrics_fill(void) {
 	lyrics_note_show(NULL);
 
 	bool roma_on = lyrics_cur.is_japanese && lyrics_roma_mode != LYRICS_ROMA_OFF;
-	const lv_font_t *line_font = &font_ui_26;
-	if (roma_on) {
-		line_font = lyrics_roma_mode == LYRICS_ROMA_ALL ? &font_ui_22 : &font_ui_24;
-	}
 
 	for (int i = 0; i < lyrics_cur.count; i++) {
 		const char *raw = lyrics_cur.lines[i].text;
-		char display[1024];
-		const char *shown = raw && raw[0] ? raw : " ";
+		if (!roma_on || !raw || !raw[0]) {
+			lv_obj_t *line = lv_label_create(lyrics_view);
+			lv_label_set_text(line, raw && raw[0] ? raw : " ");
+			lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
+			lv_obj_set_width(line, lv_pct(100));
+			lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
+			lv_obj_set_style_text_font(line, &font_ui_26, 0);
+			lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
+			lv_obj_set_event_bubble(line, true);
+			lv_obj_set_clickable(line, false);
+			continue;
+		}
 
-		if (roma_on && raw && raw[0]) {
-			char src[512], zh[512], fallback[512];
-			lyrics_split_bilingual(raw, src, sizeof(src), zh, sizeof(zh));
-			const char *roma = lyrics_cur.lines[i].roma;
-			if (!roma || !roma[0]) {
-				roma = lyrics_fallback_romaji(src, fallback, sizeof(fallback)) ? fallback : NULL;
-			}
-			if (roma && roma[0]) {
-				if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
-					if (zh[0]) {
-						snprintf(display, sizeof(display), "%s\n%s", roma, zh);
-					} else {
-						snprintf(display, sizeof(display), "%s", roma);
-					}
-				} else {
-					if (zh[0]) {
-						snprintf(display, sizeof(display), "%s\n%s\n%s", src, roma, zh);
-					} else {
-						snprintf(display, sizeof(display), "%s\n%s", src, roma);
-					}
-				}
-				shown = display;
+		char src[512], zh[512], plain_roma[512];
+		lyrics_split_bilingual(raw, src, sizeof(src), zh, sizeof(zh));
+		const char *raw_roma = lyrics_cur.lines[i].roma;
+		lyrics_ruby_t ruby[LYRICS_RUBY_MAX];
+		int ruby_count = raw_roma ? lyrics_parse_ruby(raw_roma, ruby, LYRICS_RUBY_MAX) : 0;
+
+		if (raw_roma && raw_roma[0]) {
+			lyrics_ruby_to_plain(raw_roma, plain_roma, sizeof(plain_roma));
+		} else {
+			if (!lyrics_fallback_romaji(src, plain_roma, sizeof(plain_roma))) {
+				plain_roma[0] = '\0';
 			}
 		}
 
-		lv_obj_t *line = lv_label_create(lyrics_view);
-		lv_label_set_text(line, shown);
-		lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
-		lv_obj_set_width(line, lv_pct(100));
-		lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
-		lv_obj_set_style_text_font(line, line_font, 0);
-		lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
-		lv_obj_set_event_bubble(line, true);
-		lv_obj_set_clickable(line, false);
+		// Lines with no Romaji (e.g. pure English "Sha la la") stay a single crisp native label.
+		if (!plain_roma[0] && ruby_count == 0) {
+			lv_obj_t *line = lv_label_create(lyrics_view);
+			lv_label_set_text(line, raw);
+			lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
+			lv_obj_set_width(line, lv_pct(100));
+			lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
+			lv_obj_set_style_text_font(line, &font_ui_24, 0);
+			lv_obj_set_style_text_opa(line, lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, 0);
+			lv_obj_set_event_bubble(line, true);
+			lv_obj_set_clickable(line, false);
+			continue;
+		}
+
+		// Container for this lyric line (1 child in lyrics_view for seek/centre/highlight parity).
+		lv_obj_t *box = lv_obj_create(lyrics_view);
+		lv_obj_remove_style_all(box);
+		lv_obj_set_size(box, lv_pct(100), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_row(box, 3, 0);
+		lv_obj_set_scrollable(box, false);
+		lv_obj_set_clickable(box, false);
+		lv_obj_set_event_bubble(box, true);
+
+		if (lyrics_roma_mode == LYRICS_ROMA_ZH) {
+			if (plain_roma[0]) {
+				lyrics_make_sublabel(box, plain_roma, &font_ui_18,
+									 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, true);
+			}
+			if (zh[0]) {
+				lyrics_make_sublabel(box, zh, &font_ui_24,
+									 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, true);
+			}
+		} else {
+			// LYRICS_ROMA_ALL: per-word Ruby aligned directly above each Japanese token.
+			if (ruby_count > 0) {
+				lv_obj_t *row = lv_obj_create(box);
+				lv_obj_remove_style_all(row);
+				lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+				lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+				lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+				lv_obj_set_style_pad_column(row, 4, 0);
+				lv_obj_set_style_pad_row(row, 4, 0);
+				lv_obj_set_scrollable(row, false);
+				lv_obj_set_clickable(row, false);
+				lv_obj_set_event_bubble(row, true);
+
+				for (int t = 0; t < ruby_count; t++) {
+					lv_obj_t *cell = lv_obj_create(row);
+					lv_obj_remove_style_all(cell);
+					lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+					lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
+					lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+					lv_obj_set_style_pad_row(cell, 0, 0);
+					lv_obj_set_scrollable(cell, false);
+					lv_obj_set_clickable(cell, false);
+					lv_obj_set_event_bubble(cell, true);
+
+					if (ruby[t].roma[0]) {
+						lyrics_make_sublabel(cell, ruby[t].roma, &font_ui_14,
+											 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, false);
+					}
+					lyrics_make_sublabel(cell, ruby[t].text, &font_ui_22,
+										 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, false);
+				}
+			} else {
+				if (plain_roma[0]) {
+					lyrics_make_sublabel(box, plain_roma, &font_ui_14,
+										 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 3 / 4) : LV_OPA_70, true);
+				}
+				lyrics_make_sublabel(box, src, &font_ui_22,
+									 lyrics_cur.synced ? LYRICS_DIM_OPA : LV_OPA_COVER, true);
+			}
+			if (zh[0]) {
+				lyrics_make_sublabel(box, zh, &font_ui_18,
+									 lyrics_cur.synced ? (uint8_t)(LYRICS_DIM_OPA * 5 / 6) : LV_OPA_80, true);
+			}
+		}
 	}
 	lyrics_roma_btn_paint();
 }
@@ -1673,18 +1769,43 @@ static void lyrics_centre(lv_obj_t *label) {
 	lv_anim_start(&a);
 }
 
+static void lyrics_paint_tree(lv_obj_t *obj, bool lit) {
+	if (lv_obj_check_type(obj, &lv_label_class)) {
+		uint8_t base_opa = (uint8_t)(uintptr_t)lv_obj_get_user_data(obj);
+		lv_opa_t opa;
+		if (base_opa == 0) {
+			opa = lit ? LV_OPA_COVER : LYRICS_DIM_OPA;
+		} else if (lit) {
+			// Preserve visual hierarchy on active line: romaji softer, ZH slightly softer, main crisp.
+			const lv_font_t *f = lv_obj_get_style_text_font(obj, 0);
+			opa = (f == &font_ui_14 || (f == &font_ui_18 && lv_obj_get_parent(obj) != lyrics_view)) ? LV_OPA_80 : LV_OPA_COVER;
+			if (f == &font_ui_14) {
+				opa = LV_OPA_70;
+			}
+		} else {
+			opa = base_opa;
+		}
+		lv_obj_set_style_text_opa(obj, opa, 0);
+		return;
+	}
+	uint32_t n = lv_obj_get_child_count(obj);
+	for (uint32_t i = 0; i < n; i++) {
+		lyrics_paint_tree(lv_obj_get_child(obj, i), lit);
+	}
+}
+
 static void lyrics_paint_line(int index, bool lit) {
 	if (!lyrics_view || index < 0 || index >= (int)lv_obj_get_child_count(lyrics_view)) {
 		return;
 	}
-	lv_obj_t *label = lv_obj_get_child(lyrics_view, index);
+	lv_obj_t *line = lv_obj_get_child(lyrics_view, index);
 	// Unlit, the line wears the column's colour (see lyrics_look()).
 	if (lit) {
-		lv_obj_set_style_text_color(label, chrome_accent(), 0);
+		lv_obj_set_style_text_color(line, chrome_accent(), 0);
 	} else {
-		lv_obj_remove_local_style_prop(label, LV_STYLE_TEXT_COLOR, 0);
+		lv_obj_remove_local_style_prop(line, LV_STYLE_TEXT_COLOR, 0);
 	}
-	lv_obj_set_style_text_opa(label, lit ? LV_OPA_COVER : LYRICS_DIM_OPA, 0);
+	lyrics_paint_tree(line, lit);
 }
 
 static void lyrics_repaint_lit(void) {
@@ -1837,7 +1958,6 @@ static void lyrics_star_to_head(bool up) {
 // The button at the top right while the words are all the way in: it looks them
 // up on LRCLIB again, to pick others in their place. Beside the star or the
 // ellipsis where an arrangement keeps one up there, in the corner otherwise.
-#define LYRICS_FIND_BTN 56
 static lv_obj_t *lyrics_find_btn;
 static lv_obj_t *lyrics_find_icon;
 static lv_obj_t *lyrics_find_narrowed; // the names' column, made room in
@@ -1860,6 +1980,8 @@ static void lyrics_find_make_room(lv_obj_t *col) {
 }
 
 static void lyrics_find_sync(bool full) {
+	lyrics_roma_full = full;
+	lyrics_roma_btn_paint();
 	if (!lyrics_find_btn) {
 		return;
 	}
@@ -1883,6 +2005,9 @@ static void lyrics_find_sync(bool full) {
 	lv_obj_set_style_image_recolor(lyrics_find_icon, lyrics_backdrop() ? lv_color_white() : theme()->text_primary, 0);
 	lv_obj_set_hidden(lyrics_find_btn, false);
 	lv_obj_move_foreground(lyrics_find_btn);
+	if (lyrics_roma_btn && !lv_obj_is_hidden(lyrics_roma_btn)) {
+		lv_obj_move_foreground(lyrics_roma_btn);
+	}
 }
 
 // Everything the swipe moves, at `progress` of the way from the sleeve (0)
@@ -1941,6 +2066,9 @@ static void lyrics_progress_apply(int32_t progress) {
 		lv_obj_move_foreground(lyrics_head);
 		if (lyrics_find_btn && !lv_obj_is_hidden(lyrics_find_btn)) {
 			lv_obj_move_foreground(lyrics_find_btn);
+		}
+		if (lyrics_roma_btn && !lv_obj_is_hidden(lyrics_roma_btn)) {
+			lv_obj_move_foreground(lyrics_roma_btn);
 		}
 	} else {
 		lv_obj_set_hidden(lyrics_head, true);
@@ -2509,23 +2637,30 @@ static void lyrics_build(void) {
 	lv_obj_set_style_text_opa(lyrics_note, LV_OPA_70, 0);
 	lv_obj_set_hidden(lyrics_note, true);
 
-	// Quick toggle pill for Japanese Romaji display (Off / 音+中 / 全部).
-	lyrics_roma_btn = lv_btn_create(lyrics_pane);
+	// Sleek native top-bar toggle for Japanese Romaji display (あ / 音 / 全),
+	// mirroring lyrics_find_btn on the opposite side of the title.
+	lyrics_roma_btn = lv_btn_create(player_screen);
 	lv_obj_set_ignore_layout(lyrics_roma_btn, true);
-	lv_obj_set_size(lyrics_roma_btn, LV_SIZE_CONTENT, 38);
-	lv_obj_set_style_min_width(lyrics_roma_btn, 46, 0);
-	lv_obj_set_style_pad_hor(lyrics_roma_btn, 12, 0);
-	lv_obj_set_style_pad_ver(lyrics_roma_btn, 0, 0);
-	lv_obj_set_style_radius(lyrics_roma_btn, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_size(lyrics_roma_btn, LYRICS_FIND_BTN, LYRICS_FIND_BTN);
+	lv_obj_set_style_bg_opa(lyrics_roma_btn, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_shadow_width(lyrics_roma_btn, 0, 0);
-	lv_obj_align(lyrics_roma_btn, LV_ALIGN_BOTTOM_RIGHT, -12, -12);
-	lv_obj_set_ext_click_area(lyrics_roma_btn, 8);
+	lv_obj_set_style_border_width(lyrics_roma_btn, 0, 0);
+	lv_obj_set_style_pad_all(lyrics_roma_btn, 0, 0);
+	lv_obj_set_ext_click_area(lyrics_roma_btn, CORNER_BTN_EXT_CLICK);
 	lv_obj_add_event_cb(lyrics_roma_btn, lyrics_roma_btn_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_set_hidden(lyrics_roma_btn, true);
 
-	lyrics_roma_label = lv_label_create(lyrics_roma_btn);
-	lv_obj_set_style_text_font(lyrics_roma_label, &font_ui_18, 0);
-	lv_label_set_text(lyrics_roma_label, "\xe9\x9f\xb3");
+	lyrics_roma_badge = lv_obj_create(lyrics_roma_btn);
+	lv_obj_remove_style_all(lyrics_roma_badge);
+	lv_obj_set_size(lyrics_roma_badge, 32, 26);
+	lv_obj_set_style_radius(lyrics_roma_badge, 7, 0);
+	lv_obj_set_scrollable(lyrics_roma_badge, false);
+	lv_obj_set_clickable(lyrics_roma_badge, false);
+	lv_obj_center(lyrics_roma_badge);
+
+	lyrics_roma_label = lv_label_create(lyrics_roma_badge);
+	lv_obj_set_style_text_font(lyrics_roma_label, &font_ui_16, 0);
+	lv_label_set_text(lyrics_roma_label, "\xe3\x81\x82");
 	lv_obj_center(lyrics_roma_label);
 
 	// The title and artist at the top, Studio's head, over the whole screen and
