@@ -102,11 +102,13 @@ void azindex_set_rows(azindex_t *ix, const int first[LIBRARY_INDEX_BUCKETS], int
 
 	// Top to bottom on screen, which is the alphabet turned round on a Z-A
 	// list. The label texts follow the same order, so the strip always reads
-	// the way the list under it runs.
+	// the way the list under it runs. Hide '…' when nothing sorts past Z.
+	bool hide_past_z = first[LIBRARY_INDEX_PAST_Z_SLOT] < 0;
 	for (int slot = 0; slot < BUCKETS; slot++) {
 		int bucket = descending ? BUCKETS - 1 - slot : slot;
 		ix->row[slot] = first[bucket];
 		lv_label_set_text(ix->letters[slot], TEXT[bucket]);
+		lv_obj_set_hidden(ix->letters[slot], hide_past_z && bucket == LIBRARY_INDEX_PAST_Z_SLOT);
 	}
 
 	// A letter nothing starts with still has to answer: it lands on the first
@@ -155,7 +157,12 @@ static void go(azindex_t *ix, int slot) {
 // around them, so they do not quite fill the box, and arithmetic on the box
 // answers a press near either end with the neighbouring letter.
 static void go_at(azindex_t *ix, lv_point_t point) {
+	int last_visible = -1;
 	for (int slot = 0; slot < BUCKETS; slot++) {
+		if (lv_obj_is_hidden(ix->letters[slot])) {
+			continue;
+		}
+		last_visible = slot;
 		lv_area_t area;
 		lv_obj_get_coords(ix->letters[slot], &area);
 		if (point.y <= area.y2) {
@@ -163,7 +170,9 @@ static void go_at(azindex_t *ix, lv_point_t point) {
 			return;
 		}
 	}
-	go(ix, BUCKETS - 1); // past the last letter: the last letter
+	if (last_visible >= 0) {
+		go(ix, last_visible); // past the last visible letter
+	}
 }
 
 // The strip carries the page's own gestures as well -- the swipe back and the

@@ -465,6 +465,19 @@ static void load(void) {
 			placed[mine] = true;
 			in_use[in_use_n++] = (uint8_t)mine;
 		}
+	} else if (mine == KB_LAYOUT_CHINESE && !placed[KB_LAYOUT_CHINESE]) {
+		// Upgrading from an older config that did not know "chinese": put Chinese
+		// Pinyin at the front of in_use and bring Japanese along if not explicitly disabled.
+		// Once the user edits keyboard layouts, "chinese" is saved in either layouts or
+		// layouts_off so this migration only runs once.
+		placed[KB_LAYOUT_CHINESE] = true;
+		memmove(&in_use[1], &in_use[0], (size_t)in_use_n);
+		in_use[0] = (uint8_t)KB_LAYOUT_CHINESE;
+		in_use_n++;
+		if (!placed[KB_LAYOUT_JAPANESE] && in_use_n < KB_LAYOUT_COUNT) {
+			placed[KB_LAYOUT_JAPANESE] = true;
+			in_use[in_use_n++] = (uint8_t)KB_LAYOUT_JAPANESE;
+		}
 	}
 	for (int i = 0; i < KB_LAYOUT_COUNT; i++) {
 		if (!placed[i]) {

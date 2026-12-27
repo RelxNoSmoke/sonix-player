@@ -2216,11 +2216,14 @@ static void index_rebuild(panel_t *p, bool enabled, bool descending) {
 
 	// Top to bottom on screen, which is the alphabet turned round on a Z-A
 	// list. The label texts follow the same order, so the strip always reads
-	// the way the list under it runs.
+	// the way the list under it runs. Hide '…' when nothing sorts past Z so
+	// it never misleadingly jumps into the 'Z' section.
+	bool hide_past_z = first[INDEX_PAST_Z_SLOT] < 0;
 	for (int slot = 0; slot < INDEX_BUCKETS; slot++) {
 		int bucket = descending ? INDEX_BUCKETS - 1 - slot : slot;
 		p->index_row[slot] = first[bucket];
 		lv_label_set_text(p->index_letters[slot], INDEX_TEXT[bucket]);
+		lv_obj_set_hidden(p->index_letters[slot], hide_past_z && bucket == INDEX_PAST_Z_SLOT);
 	}
 
 
@@ -2270,7 +2273,12 @@ static void index_go(panel_t *p, int slot) {
 // gaps around it, so it does not quite fill the box, and arithmetic on the box
 // answers a press near either end with the neighbouring letter.
 static void index_go_at(panel_t *p, lv_point_t point) {
+	int last_visible = -1;
 	for (int slot = 0; slot < INDEX_BUCKETS; slot++) {
+		if (lv_obj_is_hidden(p->index_letters[slot])) {
+			continue;
+		}
+		last_visible = slot;
 		lv_area_t area;
 		lv_obj_get_coords(p->index_letters[slot], &area);
 		if (point.y <= area.y2) {
@@ -2278,7 +2286,9 @@ static void index_go_at(panel_t *p, lv_point_t point) {
 			return;
 		}
 	}
-	index_go(p, INDEX_BUCKETS - 1); // past the last letter: the last letter
+	if (last_visible >= 0) {
+		index_go(p, last_visible); // past the last visible letter
+	}
 }
 
 // The strip carries the page's own gestures as well -- the swipe back and the
